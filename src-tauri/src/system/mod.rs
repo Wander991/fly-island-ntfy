@@ -11,7 +11,6 @@ mod fullscreen_hold;
 pub(crate) mod startup;
 pub(crate) mod status;
 pub(crate) mod theme_file;
-pub(crate) mod startup;
 pub(crate) mod todo_export;
 pub(crate) mod todo_icon;
 pub(crate) mod todo_sync;
