@@ -1,21 +1,15 @@
 .clipboard-panel {
+  position: relative;
   height: 100%;
   display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   gap: var(--space-lg);
   overflow: hidden;
-  padding: 16px 18px 18px;
+  padding: 16px 0 18px;
   color: var(--text-1);
-  background:
-    linear-gradient(145deg, var(--color-white-a09), rgba(255, 255, 255, 0.018)),
-    rgba(20, 20, 25, 0.88);
-  background-size: auto;
-  border-radius: var(--island-panel-radius, 10px);
-  corner-shape: var(--island-corner-shape, round);
-  box-shadow:
-    0 16px 32px rgba(0, 0, 0, 0.24),
-    inset 0 0 0 1px var(--color-white-a09);
 }
+
+.clipboard-panel__content { display: contents; }
 
 .clipboard-list {
   min-height: 0;
@@ -24,7 +18,7 @@
   gap: var(--space-sm);
   overflow-y: auto;
   padding-right: 4px;
-  scrollbar-color: rgba(248, 246, 240, 0.28) transparent;
+  scrollbar-color: rgba(var(--ink-rgb), 0.28) transparent;
   scrollbar-width: thin;
 }
 
@@ -38,7 +32,7 @@
 }
 
 .clipboard-list::-webkit-scrollbar-thumb {
-  background: rgba(248, 246, 240, 0.28);
+  background: rgba(var(--ink-rgb), 0.28);
   border-radius: var(--radius-pill);
 }
 
@@ -48,10 +42,7 @@
   place-items: center;
   color: var(--text-3);
   background: transparent;
-  border: 1px dashed rgba(255, 255, 255, 0.14);
-  border-radius: var(--corner-lg);
-  corner-shape: var(--corner-shape);
-  font-size: 13px;
+  font-size: calc(13px * var(--island-font-scale, 1));
   font-weight: 600;
 }
 
@@ -62,6 +53,6 @@
 .clipboard-clear-button:focus-visible,
 .clipboard-segments button:focus-visible,
 .clipboard-search button:focus-visible {
-  outline: 2px solid rgba(248, 246, 240, 0.76);
+  outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
 }

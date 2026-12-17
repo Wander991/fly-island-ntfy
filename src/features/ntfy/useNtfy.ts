@@ -11,9 +11,6 @@ import {
   setNtfyTopicMuted,
   type NtfySnapshot,
 } from "./api";
-import { MESSAGE_PREVIEW_MS } from "../messages/messagePreview";
-
-const PREVIEW_MS = MESSAGE_PREVIEW_MS;
 
 const EMPTY_SNAPSHOT: NtfySnapshot = {
   revision: 0,
@@ -32,7 +29,7 @@ const EMPTY_SNAPSHOT: NtfySnapshot = {
 
 type PreviewState = { id: string; expiresAt: number };
 
-export function useNtfy(canPreview: boolean) {
+export function useNtfy(canPreview: boolean, previewMs: number) {
   const t = useTranslation();
   const [snapshot, setSnapshot] = useState<NtfySnapshot>(EMPTY_SNAPSHOT);
   const [busy, setBusy] = useState(isTauri);
@@ -41,13 +38,17 @@ export function useNtfy(canPreview: boolean) {
   const canPreviewRef = useRef(canPreview);
   const revisionRef = useRef(-1);
   const actionPending = useRef(false);
+  // The preview duration comes from the island's settings; read it through a ref so a settings
+  // change never re-subscribes the change listener.
+  const previewMsRef = useRef(previewMs);
 
   useLayoutEffect(() => {
     canPreviewRef.current = canPreview;
+    previewMsRef.current = previewMs;
     if (!canPreview) {
       setPreviewWindow(null);
     }
-  }, [canPreview]);
+  }, [canPreview, previewMs]);
 
   const acceptSnapshot = useCallback((next: NtfySnapshot) => {
     if (next.revision < revisionRef.current) return false;
@@ -77,7 +78,7 @@ export function useNtfy(canPreview: boolean) {
           payload.windowVisible &&
           canPreviewRef.current
         ) {
-          setPreviewWindow({ id: payload.newestId, expiresAt: Date.now() + PREVIEW_MS });
+          setPreviewWindow({ id: payload.newestId, expiresAt: Date.now() + previewMsRef.current });
         }
       });
       if (cancelled) {
@@ -198,7 +199,7 @@ export function useNtfy(canPreview: boolean) {
     preview,
     // Timestamp (ms) when this preview popped, so the island can rank it
     // against QQ / WeChat / mail previews in latestMessagePreview.
-    previewReceivedAt: previewWindow ? previewWindow.expiresAt - PREVIEW_MS : null,
+    previewReceivedAt: previewWindow ? previewWindow.expiresAt - previewMsRef.current : null,
     muted: snapshot.config.muted,
     setEnabled,
     saveConfig,

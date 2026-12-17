@@ -1,20 +1,63 @@
 export type SettingsExpandText = {
   title: string;
+  /** The group of auto-tuck, its delay and the tucked look. */
+  tuckTitle: string;
   trigger: string;
   click: string;
   hover: string;
+  /** (A) Seconds after the cursor leaves the open island before it collapses. */
+  autoCollapse: string;
+  autoCollapseHint: string;
+  /** (B) Seconds the collapsed island idles before it tucks into a line. */
+  tuckDelay: string;
+  tuckDelayHint: string;
+  /** How the tucked island looks: the island's rim, a short line, or nothing. */
+  tuckStyle: string;
+  tuckStyles: { edge: string; line: string; hidden: string };
+  /** How much of the island the "edge" tuck leaves on screen. */
+  tuckEdgeHeight: string;
+  /** General → Tuck: the tucked look is set on the appearance page. */
+  tuckLookHint: string;
+  /** Unit after the number fields. */
+  secondsUnit: string;
+  headerWheel: string;
+  headerWheelHint: string;
 };
 
 export const zhCN: SettingsExpandText = {
-  title: "岛屿",
+  title: "展开与收起",
+  tuckTitle: "贴边隐藏",
   trigger: "展开方式",
   click: "点击",
   hover: "鼠标悬停",
+  autoCollapse: "展开后自动收起",
+  autoCollapseHint: "鼠标离开展开的岛屿多少秒后收回成小岛；填 0 不自动收起。",
+  tuckDelay: "收起后贴边",
+  tuckDelayHint: "收起的小岛闲置多少秒后贴到屏幕顶部。",
+  tuckStyle: "贴边样式",
+  tuckStyles: { edge: "露边", line: "细线", hidden: "隐藏" },
+  tuckEdgeHeight: "露出高度",
+  tuckLookHint: "贴边后的样子在「外观 → 贴边隐藏」里设置。",
+  secondsUnit: "秒",
+  headerWheel: "在顶栏滚动切换页面",
+  headerWheelHint: "展开后在顶栏滚动切页。内容区仍可正常滚动。",
 };
 
 export const en: SettingsExpandText = {
-  title: "Island",
+  title: "Opening & closing",
+  tuckTitle: "Tuck to the edge",
   trigger: "Open the island by",
   click: "Click",
   hover: "Hover",
+  autoCollapse: "Collapse the open island",
+  autoCollapseHint: "Seconds after the cursor leaves the open island before it collapses; 0 keeps it open.",
+  tuckDelay: "Tuck the collapsed island",
+  tuckDelayHint: "Seconds the collapsed island sits idle before it slides up to the top edge.",
+  tuckStyle: "Tucked look",
+  tuckStyles: { edge: "Edge", line: "Line", hidden: "Hidden" },
+  tuckEdgeHeight: "Visible edge",
+  tuckLookHint: "How the tucked island looks is under Appearance → Tuck to the edge.",
+  secondsUnit: "s",
+  headerWheel: "Scroll the header to switch pages",
+  headerWheelHint: "Scroll over the expanded island’s header to switch pages. The content area scrolls as usual.",
 };

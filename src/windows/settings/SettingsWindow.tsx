@@ -1,24 +1,35 @@
 import { useCallback, useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useIslandSettings } from "../../features/appearance/useIslandSettings";
+import { useDocumentTheme, useSystemIsDark } from "../../features/appearance/useDocumentTheme";
 import { useQQNotifications } from "../../features/messages/qq-notifications/QQNotifications";
 import { useWeChatReminders } from "../../features/messages/wechat/WeChatReminders";
 import { useNtfy } from "../../features/ntfy/useNtfy";
 import { useTranslation } from "../../i18n";
-import { dockSettingsWindow, showSettingsWindow } from "./api";
+import { dockSettingsWindow, setSettingsWindowTheme, showSettingsWindow } from "./api";
 import { saveDetachedSettings } from "./storage";
 import { SettingsPanel } from "./SettingsPanel";
 import { useSettingsPresentation } from "./useSettingsPresentation";
 import "./SettingsWindow.css";
 
-/** The standalone settings window, used when General → Separate settings window is on. */
+/** The standalone settings window can open from the island or by preference. */
 export function SettingsWindow() {
   const t = useTranslation();
   const [settings, setSettings] = useIslandSettings();
   const qqNotifications = useQQNotifications(false);
-  const wechatReminders = useWeChatReminders(false);
-  const ntfy = useNtfy(false);
+  const wechatReminders = useWeChatReminders(false, { restore: false });
+  const ntfy = useNtfy(false, 5000);
   const detached = useSettingsPresentation();
+  const scheme = useDocumentTheme(settings);
+  const systemDark = useSystemIsDark();
+
+  // The native title bar and background follow the page. Windows redraws the title bar in its own
+  // mode when that changes, so a change of the system mode paints it again too.
+  useEffect(() => {
+    void setSettingsWindowTheme(scheme === "dark").catch((error) => {
+      console.error("Failed to set settings window theme", error);
+    });
+  }, [scheme, systemDark]);
 
   // The window opens hidden and is shown once the page has rendered, so it never shows
   // empty. A hidden webview may not run animation frames at all, so then the rendered
@@ -71,6 +82,7 @@ export function SettingsWindow() {
         wechatReminders={wechatReminders}
         ntfy={ntfy}
         detached={detached}
+        standalone
         onDetachedChange={(value) => void changePresentation(value)}
       />
     </main>

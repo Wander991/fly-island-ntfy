@@ -11,15 +11,19 @@ use std::{
 };
 
 use super::markers::AGENT_RUNNING_STALE_AFTER_MS;
+
+const CODEX_SILENT_STALE_AFTER_MS: i64 = 30 * 60 * 1000;
+use super::codex_activity::CodexActivity;
 use super::notifications::{compacting_sessions, is_waiting, WaitingNotifications};
 use super::session_host::codex_host;
 use super::session_process::running_sessions;
 use super::session_records;
 use super::sessions::{
-    codex_originator, codex_user_prompt, parse_claude_tail, parse_codex_meta, parse_codex_tail, record_cwd,
+    codex_originator, codex_user_prompt, parse_claude_tail, parse_codex_meta, parse_codex_tail_with_state, record_cwd,
     session_phase, AgentSessionSummary, SessionTail, TurnState,
 };
-use super::snapshot::{current_unix_millis, system_time_to_unix_millis};
+use super::session_files::recent_session_files;
+use super::snapshot::current_unix_millis;
 use super::title::{codex_thread_name, folder_title, user_prompt_in_record};
 
 /// Sessions untouched for longer are left out of the list.
@@ -78,7 +82,7 @@ fn scan(
             let ended = mid_turn && summary.closed;
             // Compacting writes nothing to the transcript until it is done, for up to minutes;
             // the session works meanwhile, whether the turn or `/compact` started it.
-            summary.compacting = compacting.contains_key(&summary.session_id) && !ended;
+            summary.compacting = compacting.contains_key(&summary.session_id) && !summary.closed;
             summary.phase = if ended {
                 // Quit mid-turn (often while a question was open): nothing left to wait for.
                 "completed"
@@ -87,6 +91,11 @@ fn scan(
             } else if state == TurnState::Working && asked_user {
                 // Waiting on the user is not a stall, however long it takes.
                 "waiting"
+            } else if summary.provider == "codex" && state == TurnState::Working {
+                // Codex does not promise a heartbeat while the model thinks (real turns went
+                // 148 s without a write), so it gets a much longer silence before stale; a
+                // crashed session must still let the island light go out eventually.
+                session_phase(state, now - summary.updated_at, CODEX_SILENT_STALE_AFTER_MS)
             } else {
                 session_phase(
                     state,
@@ -147,61 +156,8 @@ fn left_claude_registry(
             .contains(&summary.session_id)
 }
 
-type SessionFile = (&'static str, PathBuf, i64);
-
-fn recent_session_files(home_dir: &Path, now: i64, window_ms: i64) -> Vec<SessionFile> {
-    let mut files = Vec::new();
-    let mut push_recent = |provider: &'static str, path: PathBuf| {
-        let modified = fs::metadata(&path)
-            .ok()
-            .filter(|metadata| metadata.is_file())
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(system_time_to_unix_millis);
-        if let Some(modified) = modified.filter(|modified| now - modified <= window_ms) {
-            files.push((provider, path, modified));
-        }
-    };
-
-    // ~/.claude/projects/<project>/<session>.jsonl; subagent transcripts live in subfolders.
-    for project in read_dir_paths(&home_dir.join(".claude").join("projects")) {
-        for path in read_dir_paths(&project) {
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "jsonl")
-            {
-                push_recent("claudeCode", path);
-            }
-        }
-    }
-
-    // ~/.codex/sessions/<year>/<month>/<day>/rollout-*.jsonl; the newest two days cover up to a day.
-    let mut days = Vec::new();
-    for year in read_dir_paths(&home_dir.join(".codex").join("sessions")) {
-        for month in read_dir_paths(&year) {
-            days.extend(read_dir_paths(&month));
-        }
-    }
-    days.sort();
-    for day in days.iter().rev().take(2) {
-        for path in read_dir_paths(day) {
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "jsonl")
-            {
-                push_recent("codex", path);
-            }
-        }
-    }
-    files
-}
-
-fn read_dir_paths(dir: &Path) -> Vec<PathBuf> {
-    fs::read_dir(dir)
-        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-        .unwrap_or_default()
-}
-
 struct CachedSession {
+    codex_activity: Option<CodexActivity>,
     stamp: (u64, Option<SystemTime>),
     summary: AgentSessionSummary,
     state: TurnState,
@@ -251,6 +207,7 @@ impl SessionCache {
 
         // A long turn can push its prompt out of the tail read; keep the start and prompt found before.
         let known_turn_start = sessions.get(path).and_then(|cached| cached.summary.turn_started_at);
+        let known_owner_prompt = sessions.get(path).and_then(|cached| cached.summary.owner_prompt_at);
         let known_prompt = sessions.get(path).and_then(|cached| cached.summary.last_prompt.clone());
         // Claude Code notes the mode only on typed prompts, which a long turn pushes out too.
         let known_mode = sessions.get(path).and_then(|cached| cached.summary.permission_mode);
@@ -260,11 +217,17 @@ impl SessionCache {
             .filter(|head| head.first_prompt.is_some());
         let tail = read_tail(path)?;
         let mut host = None;
+        let mut codex_activity = None;
         let (mut parsed, session_id, cwd) = if provider == "codex" {
             let first_line = read_first_line(path)?;
             let (id, cwd) = parse_codex_meta(&first_line)?;
             host = codex_originator(&first_line).map(|origin| codex_host(&origin));
-            (parse_codex_tail(&tail), id, cwd)
+            let mut activity = sessions.get(path).and_then(|cached| cached.codex_activity.clone()).unwrap_or_default();
+            activity.refresh(path).ok()?;
+            let mut parsed = parse_codex_tail_with_state(&tail, activity.state);
+            activity.apply(&mut parsed);
+            codex_activity = Some(activity);
+            (parsed, id, cwd)
         } else {
             let parsed = parse_claude_tail(&tail);
             let id = parsed.session_id.clone().or_else(|| {
@@ -273,7 +236,10 @@ impl SessionCache {
             })?;
             (parsed, id, None)
         };
-        let head = known_head.unwrap_or_else(|| scan_head(path, provider));
+        let head = known_head.unwrap_or_else(|| match &codex_activity {
+            Some(activity) => SessionHead { first_prompt: activity.first_prompt.clone(), first_cwd: cwd.clone() },
+            None => scan_head(path, provider),
+        });
         let cwd = cwd
             .or_else(|| head.first_cwd.clone())
             .or_else(|| parsed.cwd.take());
@@ -287,14 +253,17 @@ impl SessionCache {
 
         let state = parsed.state;
         let turn_started_at = parsed.turn_started_at.or(known_turn_start);
+        let owner_prompt_at = parsed.owner_prompt_at.or(known_owner_prompt);
         let mut summary = summary_from(provider, session_id, cwd, title, parsed, modified);
         summary.turn_started_at = turn_started_at;
+        summary.owner_prompt_at = owner_prompt_at;
         summary.last_prompt = summary.last_prompt.take().or(known_prompt);
         summary.permission_mode = summary.permission_mode.or(known_mode);
         summary.host = host;
         sessions.insert(
             path.to_path_buf(),
             CachedSession {
+                codex_activity,
                 stamp,
                 summary: summary.clone(),
                 state,
@@ -339,8 +308,10 @@ fn summary_from(
         reply_marker: parsed.reply_marker,
         reply_asks: parsed.reply_asks,
         updated_at,
+        last_completed_at: parsed.last_completed_at,
         host: None,
         turn_started_at: None,
+        owner_prompt_at: None,
         last_prompt: parsed.last_prompt,
         current_tool: parsed.current_tool,
         permission_mode: parsed.permission_mode,
@@ -396,7 +367,7 @@ fn read_first_line(path: &Path) -> Option<String> {
 }
 
 /// The last `TAIL_BYTES` of a file, starting at a whole line.
-fn read_tail(path: &Path) -> Option<String> {
+pub(super) fn read_tail(path: &Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(TAIL_BYTES);

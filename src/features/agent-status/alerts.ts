@@ -1,7 +1,8 @@
 import type { AgentSessionSummary, ReplyMarker } from "./api";
 import type { AgentAlertStarted, IslandSettings } from "../appearance/types";
 import { sessionKey } from "./unseen.ts";
-import { replyEnding } from "./sessionLight.ts";
+import { announcedEnding } from "./sessionLight.ts";
+import { hasNewCompletion } from "./completion.ts";
 
 /** What a session just did that the island pops up for. */
 export type AgentAlertKind = "started" | "completed" | "failed" | "waiting";
@@ -18,16 +19,27 @@ type Phase = AgentSessionSummary["phase"];
  * working since the island started watching (all of them at the first look), which tells a new
  * session's first turn from a later one.
  */
-export type SessionPhases = { phases: ReadonlyMap<string, Phase>; worked: ReadonlySet<string> };
+export type SessionPhases = { phases: ReadonlyMap<string, Phase>; worked: ReadonlySet<string>; completions: ReadonlyMap<string, number> };
 
 const isWorking = (phase: Phase) => phase === "running" || phase === "waiting" || phase === "stale";
 
 export function phasesOf(sessions: AgentSessionSummary[], previous: SessionPhases | null = null): SessionPhases {
   const worked = new Set(previous?.worked);
+  const completions = new Map(previous?.completions);
   for (const session of sessions) {
-    if (!previous || isWorking(session.phase)) worked.add(sessionKey(session));
+    const key = sessionKey(session);
+    if (!previous || isWorking(session.phase)) { worked.delete(key); worked.add(key); }
+    if (session.lastCompletedAt != null) { completions.delete(key); completions.set(key, session.lastCompletedAt); }
   }
-  return { phases: new Map(sessions.map((session) => [sessionKey(session), session.phase])), worked };
+  // Retain absent rows for deduplication without growing for the lifetime of a desktop session.
+  for (const history of [worked, completions]) {
+    while (history.size > 2048) {
+      const key = history.keys().next().value;
+      if (key === undefined) break;
+      history.delete(key);
+    }
+  }
+  return { phases: new Map(sessions.map((session) => [sessionKey(session), session.phase])), worked, completions };
 }
 
 export function alertKindsOf(settings: Pick<IslandSettings, "agentAlertStarted" | "agentAlertCompleted" | "agentAlertFailed" | "agentAlertWaiting">): AgentAlertKinds {
@@ -41,8 +53,8 @@ export function alertKindsOf(settings: Pick<IslandSettings, "agentAlertStarted" 
  * not a turn that just ended. A turn starts when a finished session runs again; a stalled one
  * running again, or a waiting one answered, carries on the same turn.
  *
- * How a finished turn ended (`replyEnding`: the reply status marker of roadmap B9, else whether the
- * reply asks something) decides its alert: one
+ * How a finished turn ended (`announcedEnding`: the reply status marker of roadmap B9; a reply that
+ * merely ends in a question mark does not count) decides its alert: one
  * that waits for the user's reply alerts as waiting, one that waits for its own background task
  * does not alert (it goes on by itself), and a done one alerts as completed.
  */
@@ -65,14 +77,16 @@ export function detectAlerts(
   previous: SessionPhases | null,
   sessions: AgentSessionSummary[],
   kinds: AgentAlertKinds,
+  now = Date.now(),
 ): AgentAlert[] {
-  if (!previous) return [];
   return sessions.flatMap((session) => {
     const key = sessionKey(session);
-    const kind = alertKind(previous.phases.get(key), session.phase, replyEnding(session));
+    const ended = hasNewCompletion(previous?.completions.get(key), session, now);
+    const before = ended ? "running" : previous?.phases.get(key);
+    const kind = !previous && !ended ? null : alertKind(before, session.phase, announcedEnding(session));
     if (!kind) return [];
     const on = kind === "started"
-      ? kinds.started === "everyTurn" || (kinds.started === "newSession" && !previous.worked.has(key))
+      ? kinds.started === "everyTurn" || (kinds.started === "newSession" && !previous?.worked.has(key))
       : kinds[kind];
     return on ? [{ kind, session }] : [];
   });

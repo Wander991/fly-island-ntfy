@@ -1,8 +1,8 @@
+import { TranslationLanguageSelects } from "./TranslationLanguageSelects";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, Check, Clipboard, Copy, LoaderCircle, X } from "lucide-react";
+import { Check, Clipboard, Copy, LoaderCircle, X } from "lucide-react";
 import { useTranslation } from "../../i18n";
 import { hasTranslationSecret, readTranslationClipboard } from "./api";
-import type { Direction } from "./storage";
 import { useAutoTranslate } from "./useAutoTranslate";
 import { useTranslationRequest } from "./useTranslationRequest";
 import { useTranslationSettings } from "./useTranslationSettings";
@@ -26,9 +26,6 @@ export function TranslationPanel({ isOpen, onOpenSettings }: { isOpen: boolean; 
   const skipAutoSource = useRef<string | null>(null);
   const latest = useRef({ input, pasteOnOpen: settings.pasteClipboardOnOpen });
   latest.current = { input, pasteOnOpen: settings.pasteClipboardOnOpen };
-  const targetLanguage = settings.direction === "zh-en"
-    ? t.translator.english
-    : settings.direction === "en-zh" ? t.translator.chinese : t.translator.bilingual;
 
   // Checked each time the page opens, so a key saved in the settings window meanwhile is seen.
   useEffect(() => {
@@ -59,7 +56,10 @@ export function TranslationPanel({ isOpen, onOpenSettings }: { isOpen: boolean; 
         .then((text) => { if (!didCancel && text && !latest.current.input.trim()) fillSource(text, ""); })
         .catch(() => {});
     }
-    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
+    // preventScroll: the island is still only the collapsed bar's height here, so a plain focus
+    // scrolled the clipped panel to reach the box, and as the island grew that scroll ran back to
+    // 0 and the whole page slid down: the "rush downwards" on opening (2026-11-11, 2026-11-18).
+    const frame = window.requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
     return () => { didCancel = true; window.cancelAnimationFrame(frame); };
   }, [fillSource, isOpen]);
 
@@ -83,11 +83,8 @@ export function TranslationPanel({ isOpen, onOpenSettings }: { isOpen: boolean; 
   return (
     <div className="translation-panel">
       <div className="translation-panel__toolbar">
-        <select aria-label={t.translator.direction} value={settings.direction} disabled={isLoading} onChange={(event) => { const direction = event.target.value as Direction; setSettings((current) => ({ ...current, direction })); }}>
-          <option value="auto">{t.translator.auto}</option><option value="zh-en">{t.translator.chinese}</option><option value="en-zh">{t.translator.english}</option>
-        </select>
-        <ArrowRight size={13} aria-hidden="true" />
-        <span>{targetLanguage}</span>
+        <TranslationLanguageSelects direction={settings.direction} disabled={isLoading}
+          onChange={(direction) => { setSettings((current) => ({ ...current, direction })); setOutput(""); setError(""); setDidCopy(false); }} />
         <span className="translation-panel__provider">{t.translator.providers[settings.provider]}</span>
       </div>
       <div className="translation-panel__source">

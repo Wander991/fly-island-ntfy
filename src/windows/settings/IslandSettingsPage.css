@@ -7,7 +7,7 @@
   min-height: 0;
   overflow: hidden;
   color: var(--color-page-text);
-  background: rgba(255, 255, 255, 0.035);
+  background: rgba(var(--overlay-rgb), 0.035);
   border-radius: var(--island-panel-radius, 12px);
   corner-shape: var(--island-corner-shape, round);
 }
@@ -23,7 +23,7 @@
 /* A slim list: smaller rows and type; a long English name wraps rather than being cut off. */
 .island-settings .settings-sidebar {
   padding: 8px 6px;
-  background: rgba(0, 0, 0, 0.24);
+  background: var(--inner-panel-sidebar, rgba(0, 0, 0, calc(0.24 - var(--is-light) * 0.2)));
 }
 
 .island-settings .settings-sidebar__group + .settings-sidebar__group {
@@ -34,7 +34,7 @@
   min-height: 27px;
   gap: 7px;
   padding: 4px 8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--island-font-scale, 1));
   line-height: 1.25;
 }
 
@@ -47,14 +47,14 @@
   height: 14px;
 }
 
+.island-settings .settings-sidebar__item > .settings-category-icon {
+  width: 16px;
+  height: 16px;
+}
+
 .island-settings .settings-sidebar__item--active::before {
   top: 6px;
   bottom: 6px;
-}
-
-.island-settings .settings-sidebar__footer {
-  margin-top: 6px;
-  padding-top: 6px;
 }
 
 .island-settings .editor-panel {
@@ -67,7 +67,7 @@
 
 .island-settings .settings-page__title {
   min-height: 24px;
-  font-size: 15px;
+  font-size: calc(15px * var(--island-font-scale, 1));
   font-weight: 600;
 }
 
@@ -82,7 +82,7 @@
 
 .island-settings .settings-group__title {
   color: var(--text-2);
-  font-size: 12px;
+  font-size: calc(12px * var(--island-font-scale, 1));
 }
 
 .island-settings .settings-group__card {
@@ -113,12 +113,12 @@
 .island-settings .settings-row__title,
 .island-settings .project-link__copy strong,
 .island-settings .shortcut-control__meta {
-  font-size: 13px;
+  font-size: calc(13px * var(--island-font-scale, 1));
 }
 
 .island-settings .settings-row__description,
 .island-settings .project-link__copy > span,
 .island-settings .settings-group__footer {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--island-font-scale, 1));
   line-height: 1.45;
 }

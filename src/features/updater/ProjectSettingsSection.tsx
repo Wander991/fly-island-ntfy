@@ -1,11 +1,12 @@
 import { useSyncExternalStore } from "react";
-import { CircleHelp, History, Star, UserRound } from "lucide-react";
+import { Star } from "lucide-react";
 import { SettingsGroup } from "../../components/settings/SettingsGroup";
 import { useTranslation } from "../../i18n";
 import markUrl from "../../../src-tauri/icons/mark.svg";
+import { CommunityGroup } from "./CommunityGroup";
 import { ProjectLink } from "./ProjectLink";
-import { PROJECT_AUTHOR_URL, PROJECT_HISTORY_URL, PROJECT_ISSUES_URL, PROJECT_REPO_URL } from "./projectLinks";
-import { UpdatePanel } from "./UpdatePanel";
+import { SupportAuthor } from "./SupportAuthor";
+import { PROJECT_REPO_URL } from "./projectLinks";
 import { getUpdateState, subscribeToUpdate } from "./updaterController";
 import "./ProjectSettingsSection.css";
 
@@ -31,23 +32,25 @@ export function ProjectIdentitySection() {
 }
 
 /**
- * Settings → About → one group of four rows (five with the author): the latest version with
- * its update states and channel, past versions, reporting a problem, starring the project,
- * and the author's site.
+ * Settings → About → one group of three rows: the community group (where questions and problems
+ * go now), starring the project, and tipping the author. Updates have their own group above
+ * (UpdateSettingsSection), past versions are in the changelog below, and the author's site is a
+ * link in the sidebar, under About.
  */
 export function ProjectLinksSection() {
   const text = useTranslation().settings.project;
-  const icon = (Icon: typeof Star) => (
-    <Icon className="project-link__icon" size={18} strokeWidth={1.5} absoluteStrokeWidth aria-hidden="true" />
-  );
 
   return (
     <SettingsGroup>
-      <UpdatePanel />
-      <ProjectLink href={PROJECT_HISTORY_URL} title={text.releases} hint={text.releasesHint} icon={icon(History)} />
-      <ProjectLink href={PROJECT_ISSUES_URL} title={text.issues} hint={text.issuesHint} icon={icon(CircleHelp)} />
-      <ProjectLink href={PROJECT_REPO_URL} tone="star" title={text.star} hint={text.starHint} icon={icon(Star)} />
-      <ProjectLink href={PROJECT_AUTHOR_URL} title={text.author} hint={text.authorHint} icon={icon(UserRound)} />
+      <CommunityGroup />
+      <ProjectLink
+        href={PROJECT_REPO_URL}
+        tone="star"
+        title={text.star}
+        hint={text.starHint}
+        icon={<Star className="project-link__icon" size={18} strokeWidth={1.5} absoluteStrokeWidth aria-hidden="true" />}
+      />
+      <SupportAuthor />
     </SettingsGroup>
   );
 }

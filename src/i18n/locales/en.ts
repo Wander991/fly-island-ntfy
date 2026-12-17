@@ -1,12 +1,14 @@
+import { en as deviceBattery } from "../sections/deviceBattery.ts";
+import * as externalStorage from "../sections/externalStorage.ts";
 import type { Translations } from "../types";
 import * as common from "../sections/common.ts";
 import * as messages from "../sections/messages.ts";
-import * as ntfy from "../sections/ntfy.ts";
 import * as qq from "../sections/qq.ts";
 import * as wechat from "../sections/wechat.ts";
 import * as mail from "../sections/mail.ts";
 import * as translator from "../sections/translator.ts";
 import * as island from "../sections/island.ts";
+import * as battery from "../sections/battery.ts";
 import * as agent from "../sections/agent.ts";
 import * as notebook from "../sections/notebook.ts";
 import * as archive from "../sections/archive.ts";
@@ -14,6 +16,12 @@ import * as music from "../sections/music.ts";
 import * as todo from "../sections/todo.ts";
 import * as clipboard from "../sections/clipboard.ts";
 import * as fileShelf from "../sections/fileShelf.ts";
+import * as eyeCare from "../sections/eyeCare.ts";
+import * as offWorkCountdown from "../sections/offWorkCountdown.ts";
+import * as forecast from "../sections/forecast.ts";
+import * as pluginPanel from "../sections/pluginPanel.ts";
+import * as screenshot from "../sections/screenshot.ts";
+import * as ntfy from "../sections/ntfy.ts";
 import * as settings from "../sections/settings/index.ts";
 
 const en: Translations = {
@@ -22,13 +30,13 @@ const en: Translations = {
 
   common: common.en,
   messages: messages.en,
-  ntfy: ntfy.en,
   qq: qq.en,
   wechat: wechat.en,
   mail: mail.en,
   translator: translator.en,
 
   island: island.en,
+  battery: battery.en,
 
   agent: agent.en,
 
@@ -43,6 +51,17 @@ const en: Translations = {
   clipboard: clipboard.en,
 
   fileShelf: fileShelf.en,
+
+  pluginPanel: pluginPanel.en,
+  eyeCare: eyeCare.en,
+  deviceBattery,
+  forecast: forecast.en,
+  externalStorage: externalStorage.en,
+  offWorkCountdown: offWorkCountdown.en,
+
+  screenshot: screenshot.en,
+
+  ntfy: ntfy.en,
 
   settings: settings.en,
 };

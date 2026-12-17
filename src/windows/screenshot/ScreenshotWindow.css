@@ -1,0 +1,192 @@
+/* 截图覆盖层：冻结画面、共用遮罩及选区旁的标注工具。 */
+
+.screenshot-overlay {
+  --screenshot-accent: #07c160;
+  position: fixed;
+  inset: 0;
+  cursor: crosshair;
+  background: transparent;
+  user-select: none;
+  outline: none;
+}
+
+.screenshot-surface {
+  box-sizing: border-box;
+  border-radius: 6px;
+  background: #fff;
+  color: #191919;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 18%);
+  color-scheme: light;
+}
+
+.screenshot-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
+  margin: 0;
+  color: #fff;
+  font-size: 12px;
+  text-align: center;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 75%);
+  pointer-events: none;
+  z-index: 12;
+}
+
+.screenshot-translation-canvas {
+  position: fixed;
+  pointer-events: none;
+  image-rendering: pixelated;
+  z-index: 3;
+}
+
+.screenshot-canvas {
+  position: fixed;
+  cursor: crosshair;
+  image-rendering: pixelated;
+  z-index: 5;
+}
+
+/* 冻结的屏幕底图。 */
+.screenshot-backdrop {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+.screenshot-node.screenshot-node-arrow { border-radius: 50%; }
+.screenshot-text-input {
+    font-synthesis: weight style;
+  position: fixed;
+  min-width: 20px;
+  min-height: 20px;
+  max-width: none;
+  padding: 2px 4px;
+  border: 1px dashed rgba(51, 136, 255, 0.9);
+  background: transparent;
+  resize: none;
+  overflow: hidden;
+  z-index: 20;
+  outline: none;
+  white-space: pre-wrap;
+}
+
+.screenshot-failure {
+  position: fixed;
+  left: 50%;
+  top: 12%;
+  transform: translateX(-50%);
+  max-width: min(360px, 74vw);
+  width: max-content;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 80%);
+  color: #fff;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  z-index: 40;
+}
+
+
+/* 文字旋转手柄：拖动它绕文字中心旋转 */
+.screenshot-rotate {
+  position: fixed;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  font-size: 15px;
+  color: #2f6fd0;
+  border: 2px solid #4d96ff;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  cursor: grab;
+  z-index: 25;
+}
+
+.screenshot-rotate:active {
+  cursor: grabbing;
+  background: #e8f1ff;
+}
+
+/* 选中标注后的缩放手柄 */
+.screenshot-node {
+  position: fixed;
+  width: 10px;
+  height: 10px;
+  border: 2px solid #4d96ff;
+  border-radius: 3px;
+  background: #fff;
+  cursor: crosshair;
+  z-index: 26;
+}
+/* Office 风格文本框：虚线框 + 八个控制点 + 顶部旋转按钮 */
+.screenshot-textbox {
+  position: fixed;
+  border: 1px dashed #4d96ff;
+  z-index: 24;
+  /* 框线本身可点：拖框线=移动文字；四角控制点=缩放；顶部手柄=旋转。 */
+  pointer-events: auto;
+  cursor: move;
+}
+
+.screenshot-textbox-handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid #4d96ff;
+  border-radius: 50%;
+  background: #fff;
+  pointer-events: auto;
+  z-index: 26;
+}
+
+.screenshot-textbox-handle-nw { left: -5px; top: -5px; cursor: nwse-resize; }
+.screenshot-textbox-handle-n { left: 50%; top: -5px; margin-left: -4.5px; cursor: ns-resize; }
+.screenshot-textbox-handle-ne { right: -5px; top: -5px; cursor: nesw-resize; }
+.screenshot-textbox-handle-e { right: -5px; top: 50%; margin-top: -4.5px; cursor: ew-resize; }
+.screenshot-textbox-handle-se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+.screenshot-textbox-handle-s { left: 50%; bottom: -5px; margin-left: -4.5px; cursor: ns-resize; }
+.screenshot-textbox-handle-sw { left: -5px; bottom: -5px; cursor: nesw-resize; }
+.screenshot-textbox-handle-w { left: -5px; top: 50%; margin-top: -4.5px; cursor: ew-resize; }
+
+.screenshot-rotate {
+  position: absolute;
+  left: 50%;
+  top: -26px;
+  width: 18px;
+  height: 18px;
+  margin-left: -9px;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid #4d96ff;
+  border-radius: 50%;
+  background: #fff;
+  color: #2f6fd0;
+  font-size: 12px;
+  line-height: 1;
+  cursor: grab;
+  pointer-events: auto;
+  z-index: 27;
+}
+
+/* 旋转按钮与文本框之间的连接线 */
+.screenshot-rotate::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 18px;
+  width: 1px;
+  height: 8px;
+  background: #4d96ff;
+}

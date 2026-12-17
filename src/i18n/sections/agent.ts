@@ -1,4 +1,5 @@
 export type AgentText = {
+  dshHosts: { official: string; desktop: string; dataelement: string; anywhere: string };
   running: (provider: string) => string;
   failed: (provider: string) => string;
   stale: (provider: string) => string;
@@ -41,14 +42,6 @@ export type AgentText = {
     thisComputer: string;
     /** Heading of sessions without a known folder, when grouped by project. */
     noProject: string;
-    /** The Agent page's arrange menu in the island header: the order and the headings. */
-    arrange: {
-      label: string;
-      sort: string;
-      group: string;
-      sortOptions: { status: string; recent: string; firstSeen: string };
-      groupOptions: { computer: string; project: string; none: string };
-    };
     removed: string;
     undo: string;
     /** A finished session whose reply ends on the "your turn" marker. */
@@ -60,6 +53,30 @@ export type AgentText = {
   usage: {
     label: string;
     codexLabel: string;
+    dshLabel: string;
+    dshWallet: (currency: string, total: string, toppedUp: string, granted: string) => string;
+    dshWalletTotal: (currency: string, total: string) => string;
+    dshWalletParts: (toppedUp: string, granted: string) => string;
+    dshAvailable: string;
+    dshEmpty: string;
+    dshLegend: string[];
+    fromDshApi: string;
+    fromDshAccount: string;
+    /** Why DSH is set up but shows no balance: a word or two beside the empty ring, then the hover detail. */
+    dshProblem: Record<"noSession" | "customRoute" | "credential" | "timeout" | "network" | "auth" | "http" | "format", { short: string; detail: string }>;
+    workbuddy: { label: string; credits: (value: string) => string; balance: (remaining: string, total: string) => string; percent: (value: number) => string; source: string; loginPrompt: string; signInPrompt: string };
+    /** Third-party relay balances: money, not percentage windows. */
+    relay: {
+      label: (name: string, adapter: string) => string;
+      balance: (remaining: string, total: string | null) => string;
+      used: (value: string) => string;
+      percent: (value: number) => string;
+      spend: (kind: string, value: string) => string;
+      today: string; week: string; month: string; allTime: string;
+      unlimited: string;
+      source: string;
+      problem: Record<"credential" | "auth" | "network" | "http" | "format" | "unknown", { short: string; detail: string }>;
+    };
     fiveHour: string;
     sevenDay: string;
     /** Compact time left: "1d10h", "3h20m", "42m". */
@@ -74,10 +91,18 @@ export type AgentText = {
     updated: (ago: string, source: string) => string;
     /** Claude desktop's usage history as the source of the numbers. */
     fromClaudeDesktop: string;
+    fromKimi: string;
+    fromZcode: string;
+    fromAntigravity: string;
     /** One window on the quota rings' card: "5 小时 剩余 96%（已用 4%）". */
     left: (window: string, left: number, used: number) => string;
     /** Which ring is which, first on the card. */
     ringsLegend: string;
+    weekly: string;
+    modelQuota: string;
+    ringHint: (window: string, left: number) => string;
+    ringUnknown: (window: string) => string;
+    balanceHint: (balance: string) => string;
     /** The rings' accessible name: the agent's usage, then each window's summary. */
     rings: (label: string, windows: string[]) => string;
   };
@@ -103,6 +128,10 @@ export type AgentText = {
   };
   /** The collapsed island's line when a usage limit runs low or resets (roadmap B6.5.2). */
   quota: {
+    dshEmpty: string;
+    dshRestored: string;
+    workbuddyEmpty: string;
+    workbuddyRestored: string;
     low: (agent: string, window: string, used: number) => string;
     reset: (agent: string, window: string) => string;
     fiveHour: string;
@@ -113,6 +142,7 @@ export type AgentText = {
 };
 
 export const zhCN: AgentText = {
+  dshHosts: { official: "DSH", desktop: "DSH Desktop", dataelement: "DSH Desktop (dataelement)", anywhere: "DSH Desktop (anywhere)" },
   running: (provider) => `${provider} 正在运行`,
   failed: (provider) => `${provider} 运行失败`,
   stale: (provider) => `${provider} 可能已中断`,
@@ -129,7 +159,7 @@ export const zhCN: AgentText = {
     title: "Agent 会话",
     open: "查看 Agent 会话",
     empty: "最近 2 小时没有 Agent 会话",
-    emptyHint: "在 Claude Code 或 Codex 里开始对话后会显示在这里",
+    emptyHint: "在 Claude Code / Codex / DeepSeek Harness 里开始对话后会显示在这里",
     focus: (title) => `切换到「${title}」所在的窗口`,
     notFound: "没找到对应的窗口",
     notFoundEnded: "没找到对应的窗口，会话可能已经关掉了",
@@ -151,13 +181,6 @@ export const zhCN: AgentText = {
     remoteOnly: (host) => `没找到连着 ${host} 的终端或编辑器窗口`,
     thisComputer: "本机",
     noProject: "未知项目",
-    arrange: {
-      label: "排列会话",
-      sort: "排序",
-      group: "分组",
-      sortOptions: { status: "状态优先", recent: "最近活动", firstSeen: "首次出现" },
-      groupOptions: { computer: "按电脑", project: "按项目", none: "不分组" },
-    },
     removed: "已归档",
     undo: "撤销",
     yourTurn: "等你回复",
@@ -166,6 +189,52 @@ export const zhCN: AgentText = {
   usage: {
     label: "Claude 用量",
     codexLabel: "Codex 用量",
+    dshLabel: "DSH 余额",
+    dshWallet: (currency, total, toppedUp, granted) => `${currency} 余额 ${total}（充值 ${toppedUp} · 赠送 ${granted}）`,
+    dshWalletTotal: (currency, total) => `${currency} 余额 ${total}`,
+    dshWalletParts: (toppedUp, granted) => `充值 ${toppedUp} · 赠送 ${granted}`,
+    dshAvailable: "余额可用",
+    dshEmpty: "余额不足",
+    dshLegend: ["内外两圈：余额可用", "实心表示可用，不代表百分比。", "余额不是订阅额度，没有重置窗口。"],
+    fromDshApi: "DeepSeek API 余额接口",
+    fromDshAccount: "DSH 账户余额接口",
+    dshProblem: {
+      noSession: { short: "暂无会话", detail: "没有找到 DSH 会话，无法确定当前使用的账户。" },
+      customRoute: { short: "自定义接口", detail: "DSH 设置了自定义接口地址，为保护密钥，不向官方查询余额。" },
+      credential: { short: "未找到凭据", detail: "没有读到 DSH 保存的 DeepSeek 凭据，请在 DSH 里重新登录或填写 API key。" },
+      timeout: { short: "查询超时", detail: "查询余额超时，请检查网络或代理，稍后会自动重试。" },
+      network: { short: "无法连接", detail: "连不上 DeepSeek，请检查网络或代理，稍后会自动重试。" },
+      auth: { short: "凭据失效", detail: "DeepSeek 拒绝了 DSH 的凭据，请在 DSH 里重新登录或更换 API key。" },
+      http: { short: "服务出错", detail: "DeepSeek 余额接口返回错误，稍后会自动重试。" },
+      format: { short: "无法识别", detail: "余额接口返回的格式无法识别，可能需要更新 Fly Island。" },
+    },
+    workbuddy: {
+      label: "WorkBuddy 积分",
+      credits: (value) => `${value} 积分`,
+      balance: (remaining, total) => `剩余 ${remaining} / ${total} 积分`,
+      percent: (value) => `剩余 ${value}%`,
+      source: "WorkBuddy 官网",
+      loginPrompt: "登录已过期，点此重新登录",
+      signInPrompt: "未登录，点此登录",
+    },
+    relay: {
+      label: (name, adapter) => `${name} · ${({ "newapi-account": "New API 账户", "newapi-token": "New API 令牌", sub2api: "Sub2API", custom: "自定义" } as Record<string, string>)[adapter] ?? adapter}`,
+      balance: (remaining, total) => (total === null ? `剩余 ${remaining}` : `剩余 ${remaining} / 共 ${total}`),
+      used: (value) => `已用 ${value}`,
+      percent: (value) => `剩余 ${value}%`,
+      spend: (kind, value) => `${kind}消费 ${value}`,
+      today: "今日", week: "近 7 天", month: "本月", allTime: "累计",
+      unlimited: "不限额度",
+      source: "来自第三方中转站",
+      problem: {
+        credential: { short: "未配置", detail: "账号缺少凭据，请在设置里填写 API Key 或令牌。" },
+        auth: { short: "凭据失效", detail: "中转站拒绝了凭据，请检查 Key 或令牌是否正确。" },
+        network: { short: "无法连接", detail: "连不上中转站，请检查网络或地址，稍后会自动重试。" },
+        http: { short: "服务出错", detail: "中转站接口返回错误，稍后会自动重试。" },
+        format: { short: "无法识别", detail: "余额格式无法识别，请检查适配器与 JSON 路径设置。" },
+        unknown: { short: "查询失败", detail: "余额查询失败，请稍后重试。" },
+      },
+    },
     fiveHour: "5 小时",
     sevenDay: "7 天",
     resetsIn: ({ days, hours, minutes }) =>
@@ -177,8 +246,16 @@ export const zhCN: AgentText = {
     fromCodex: "来自 Codex 会话记录",
     updated: (ago, source) => `${ago} · ${source}`,
     fromClaudeDesktop: "来自 Claude 桌面版",
+    fromKimi: "来自 Kimi Code 官网用量",
+    fromZcode: "来自 Z Code 官网用量",
+    fromAntigravity: "来自 Antigravity 本机额度",
     left: (window, left, used) => `${window} 剩余 ${left}%（已用 ${used}%）`,
     ringsLegend: "外圈 5 小时 · 内圈 7 天 · 显示剩余额度",
+    weekly: "每周",
+    modelQuota: "模型额度",
+    ringHint: (window, left) => `${window} · 剩余 ${left}%`,
+    ringUnknown: (window) => `${window} · 暂无数据`,
+    balanceHint: (balance) => `余额 · ${balance}`,
     rings: (label, windows) => [label, ...windows].join("；"),
   },
   approval: {
@@ -199,6 +276,10 @@ export const zhCN: AgentText = {
     submit: "提交",
   },
   quota: {
+    dshEmpty: "DSH 余额不足",
+    dshRestored: "DSH 余额已恢复可用",
+    workbuddyEmpty: "WorkBuddy 积分已用完",
+    workbuddyRestored: "WorkBuddy 积分已恢复",
     low: (agent, window, used) => `${agent} ${window}额度已用 ${used}%`,
     reset: (agent, window) => `${agent} ${window}额度已刷新`,
     fiveHour: "5 小时",
@@ -212,6 +293,7 @@ export const zhCN: AgentText = {
 };
 
 export const en: AgentText = {
+  dshHosts: { official: "DSH", desktop: "DSH Desktop", dataelement: "DSH Desktop (dataelement)", anywhere: "DSH Desktop (anywhere)" },
   running: (provider) => `${provider} is running`,
   failed: (provider) => `${provider} failed`,
   stale: (provider) => `${provider} may have stalled`,
@@ -228,7 +310,7 @@ export const en: AgentText = {
     title: "Agent sessions",
     open: "Show agent sessions",
     empty: "No agent sessions in the last 2 hours",
-    emptyHint: "Conversations in Claude Code or Codex show up here",
+    emptyHint: "Conversations in Claude Code, Codex or DeepSeek Harness show up here",
     focus: (title) => `Switch to the window running "${title}"`,
     notFound: "No matching window found",
     notFoundEnded: "No matching window; the session may have been closed",
@@ -250,13 +332,6 @@ export const en: AgentText = {
     remoteOnly: (host) => `No terminal or editor window connected to ${host}`,
     thisComputer: "This computer",
     noProject: "No project",
-    arrange: {
-      label: "Arrange sessions",
-      sort: "Sort",
-      group: "Group",
-      sortOptions: { status: "Status", recent: "Recent", firstSeen: "First seen" },
-      groupOptions: { computer: "Computer", project: "Project", none: "None" },
-    },
     removed: "Archived",
     undo: "Undo",
     yourTurn: "Your turn",
@@ -265,6 +340,52 @@ export const en: AgentText = {
   usage: {
     label: "Claude usage",
     codexLabel: "Codex usage",
+    dshLabel: "DSH balance",
+    dshWallet: (currency, total, toppedUp, granted) => `${currency} balance ${total} (topped up ${toppedUp} · bonus ${granted})`,
+    dshWalletTotal: (currency, total) => `${currency} balance ${total}`,
+    dshWalletParts: (toppedUp, granted) => `Topped up ${toppedUp} · Bonus ${granted}`,
+    dshAvailable: "Balance available",
+    dshEmpty: "Insufficient balance",
+    dshLegend: ["Both rings: usable balance", "Filled = available; no percentage.", "Prepaid, no subscription window."],
+    fromDshApi: "DeepSeek API balance endpoint",
+    fromDshAccount: "DSH account balance endpoint",
+    dshProblem: {
+      noSession: { short: "No session", detail: "No DSH session was found, so the account in use is unknown." },
+      customRoute: { short: "Custom API", detail: "DSH uses a custom endpoint; to protect its key, the official balance is not queried." },
+      credential: { short: "No credential", detail: "DSH's saved DeepSeek credential was not found. Sign in again or add an API key in DSH." },
+      timeout: { short: "Timed out", detail: "The balance request timed out. Check your network or proxy; it retries shortly." },
+      network: { short: "Offline", detail: "Can't reach DeepSeek. Check your network or proxy; it retries shortly." },
+      auth: { short: "Expired", detail: "DeepSeek rejected DSH's credential. Sign in again or replace the API key in DSH." },
+      http: { short: "Server error", detail: "DeepSeek's balance endpoint returned an error; it retries shortly." },
+      format: { short: "Unrecognized", detail: "The balance response was not recognized; Fly Island may need an update." },
+    },
+    workbuddy: {
+      label: "WorkBuddy credits",
+      credits: (value) => `${value} credits`,
+      balance: (remaining, total) => `${remaining} of ${total} credits left`,
+      percent: (value) => `${value}% left`,
+      source: "WorkBuddy website",
+      loginPrompt: "Sign-in expired. Select to sign in again.",
+      signInPrompt: "Not signed in. Select to sign in.",
+    },
+    relay: {
+      label: (name, adapter) => `${name} · ${({ "newapi-account": "New API account", "newapi-token": "New API token", sub2api: "Sub2API", custom: "Custom" } as Record<string, string>)[adapter] ?? adapter}`,
+      balance: (remaining, total) => (total === null ? `${remaining} left` : `${remaining} of ${total} left`),
+      used: (value) => `${value} used`,
+      percent: (value) => `${value}% left`,
+      spend: (kind, value) => `${kind} spend ${value}`,
+      today: "Today", week: "7 days", month: "This month", allTime: "All time",
+      unlimited: "Unlimited",
+      source: "from third-party relay",
+      problem: {
+        credential: { short: "No key", detail: "This account has no credential. Add an API key or token in settings." },
+        auth: { short: "Rejected", detail: "The relay rejected the credential. Check the key or token." },
+        network: { short: "Offline", detail: "Cannot reach the relay. Check the network or address; it retries shortly." },
+        http: { short: "Server error", detail: "The relay endpoint returned an error; it retries shortly." },
+        format: { short: "Unrecognized", detail: "The balance format was not recognized. Check the adapter and JSON path." },
+        unknown: { short: "Failed", detail: "The balance query failed. Try again shortly." },
+      },
+    },
     fiveHour: "5h",
     sevenDay: "7d",
     resetsIn: ({ days, hours, minutes }) => (days > 0 ? `resets in ${days}d${hours}h` : hours > 0 ? `resets in ${hours}h${minutes}m` : `resets in ${minutes}m`),
@@ -275,8 +396,16 @@ export const en: AgentText = {
     fromCodex: "from Codex's session logs",
     updated: (ago, source) => `${ago} · ${source}`,
     fromClaudeDesktop: "from the Claude desktop app",
+    fromKimi: "from Kimi Code's usage service",
+    fromZcode: "from Z Code's usage service",
+    fromAntigravity: "from Antigravity's quota on this computer",
     left: (window, left, used) => `${window} ${left}% left (${used}% used)`,
     ringsLegend: "Outer ring 5h · inner ring 7d · showing what is left",
+    weekly: "Weekly",
+    modelQuota: "Model quota",
+    ringHint: (window, left) => `${window} · ${left}% left`,
+    ringUnknown: (window) => `${window} · Unavailable`,
+    balanceHint: (balance) => `Balance · ${balance}`,
     rings: (label, windows) => [label, ...windows].join("; "),
   },
   approval: {
@@ -297,6 +426,10 @@ export const en: AgentText = {
     submit: "Submit",
   },
   quota: {
+    dshEmpty: "DSH balance exhausted",
+    dshRestored: "DSH balance available again",
+    workbuddyEmpty: "WorkBuddy credits used up",
+    workbuddyRestored: "WorkBuddy credits available again",
     low: (agent, window, used) => `${agent} ${window} usage at ${used}%`,
     reset: (agent, window) => `${agent} ${window} usage reset`,
     fiveHour: "5-hour",

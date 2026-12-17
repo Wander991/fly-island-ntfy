@@ -13,9 +13,9 @@ const query = new URLSearchParams(location.search);
 const automated = query.has("test");
 const translation = query.has("translation");
 Object.assign(globalThis, { isTauri: true, IS_REACT_ACT_ENVIRONMENT: automated });
-const original = new Map(Object.entries(localStorage).filter(([key]) => key.startsWith("focusd-island-")));
+const original = new Map(Object.entries(localStorage).filter(([key]) => key.startsWith("fly-island-")));
 const restore = () => {
-  for (const key of Object.keys(localStorage).filter(key => key.startsWith("focusd-island-"))) {
+  for (const key of Object.keys(localStorage).filter(key => key.startsWith("fly-island-"))) {
     if (!original.has(key)) localStorage.removeItem(key);
   }
   for (const [key, value] of original) localStorage.setItem(key, value);
@@ -26,12 +26,12 @@ const now = new Date();
 const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 if (!translation) {
   if (automated || localStorage.getItem(LOCALE_STORAGE_KEY) === null) localStorage.setItem(LOCALE_STORAGE_KEY, "zh-CN");
-  localStorage.setItem("focusd-island-current-date", date);
-  localStorage.setItem("focusd-island-todos", JSON.stringify([{ id: "i18n-task", title: "保留用户任务 Привет", completed: false, createdAt: now.getTime() }]));
-  localStorage.setItem("focusd-island-daily-note", "用户的中文笔记");
-  localStorage.setItem("focusd-island-archives", JSON.stringify([{ date: "2026-10-21", todos: [], dailyNote: "历史笔记", savedAt: now.getTime(), savedToDisk: false }]));
-  localStorage.setItem("focusd-island-save-directory", "");
-  localStorage.setItem("focusd-island-qq-notification-access-requested", "true");
+  localStorage.setItem("fly-island-current-date", date);
+  localStorage.setItem("fly-island-todos", JSON.stringify([{ id: "i18n-task", title: "保留用户任务 Привет", completed: false, createdAt: now.getTime() }]));
+  localStorage.setItem("fly-island-daily-note", "用户的中文笔记");
+  localStorage.setItem("fly-island-archives", JSON.stringify([{ date: "2026-10-21", todos: [], dailyNote: "历史笔记", savedAt: now.getTime(), savedToDisk: false }]));
+  localStorage.setItem("fly-island-save-directory", "");
+  localStorage.setItem("fly-island-qq-notification-access-requested", "true");
 }
 let revision = 0;
 let reads = 0;
@@ -55,7 +55,8 @@ mockIPC((command, payload) => {
     case "get_foreground_fullscreen": return { active: false, onIslandMonitor: false };
     case "set_island_interaction": return "disabled";
     case "set_qq_notifications_enabled": return { revision: ++revision, enabled: args.enabled, status: args.enabled ? "listening" : "disabled", items: [], error: null };
-    case "set_wechat_reminders_enabled": return { revision: ++revision, enabled: args.enabled, status: args.enabled ? "listening" : "disabled", pending: false, lastAttentionAt: null, error: null };
+    case "get_wechat_reminder_state":
+    case "set_wechat_reminders_enabled": return { revision: ++revision, enabled: args.enabled ?? true, status: args.enabled === false ? "disabled" : "listening", pending: false, lastAttentionAt: null, error: null, previewEnabled: false, previewStatus: "off", hideMinimizedTaskbar: false, messages: [] };
     case "get_qq_mail_state": return [{ revision: ++revision, email: "test@qq.com", configured: true, enabled: true, syncing: false, status: "connected", unreadCount: 1, items: [{ id: "mail:1", uid: 1, sender: "原始发件人", subject: "保留邮件主题", receivedAt: now.getTime(), unread: true }], lastSyncedAt: now.getTime(), error: null }];
     case "read_qq_mail": ++reads; return { id: args.messageId, content: "<script>removed</script>", contentType: "text/html" };
     case "has_translation_secret": return false;
@@ -86,10 +87,11 @@ const click = async (selector: string) => {
   await act(async () => { element.click(); });
 };
 // The language row's dropdown is named by its row title in whichever language is showing.
-const LANGUAGE_TRIGGER = [TRANSLATIONS["zh-CN"], TRANSLATIONS.en]
+const LANGUAGE_TRIGGER = Object.values(TRANSLATIONS)
   .map((text) => `.settings-select .select-control__trigger[aria-label='${text.settings.language.label}']`)
   .join(", ");
 const switchTo = async (locale: string) => {
+  document.querySelector(LANGUAGE_TRIGGER)?.scrollIntoView({ block: "nearest" });
   await click(LANGUAGE_TRIGGER);
   const menu = document.querySelector(LANGUAGE_TRIGGER)?.closest(".select-control");
   const option = menu?.querySelector<HTMLElement>(`.select-control__option[data-value='${locale}']`);
@@ -103,7 +105,7 @@ else {
     await act(async () => { mount(); });
     await click(".island__open-button");
     check(document.querySelector(LANGUAGE_TRIGGER)?.getAttribute("aria-label") === "界面语言", "Chinese language control is reachable");
-    const dataKeys = ["focusd-island-todos", "focusd-island-daily-note", "focusd-island-archives", "focusd-island-settings", "focusd-island-setting-presets"];
+    const dataKeys = ["fly-island-todos", "fly-island-daily-note", "fly-island-archives", "fly-island-settings", "fly-island-setting-presets"];
     const dataBefore = dataKeys.map(key => localStorage.getItem(key));
     const subscriptionsBefore = commands.filter(command => command.startsWith("set_qq_") || command === "set_wechat_reminders_enabled").length;
     await switchTo("en");
@@ -118,10 +120,13 @@ else {
     check(document.documentElement.lang === "en", "Invalid locale cannot break the mounted interface");
     await click(".dot-button--todo");
     check(document.querySelector(".todo-title")?.textContent?.includes("保留用户任务 Привет"), "User task content stays as written");
-    await click("button[aria-label='Review saved todo lists']");
-    check(document.querySelector(".archive-card__empty")?.textContent === "No tasks", "Archive empty states follow the selected language");
+    check(document.querySelectorAll(".todo-spine-button").length === 0, "The obsolete today, save and archive buttons are removed");
+    await click(".todo-view-switch__segment[data-view='daily']");
+    check(document.querySelector(".daily-note")?.getAttribute("aria-label") === TRANSLATIONS.en.notebook.dailyNoteLabel, "Daily notes follow the selected language");
+    check(document.querySelector(".todo-view-switch__segment--active")?.textContent === "Notes", "The todo view switch is translated");
+    await click(".todo-view-switch__segment[data-view='today']");
     check(document.querySelectorAll("[title]").length === 0, "No hover tooltips on the island");
-    await click("button.island-message-button[aria-label^='Messages']");
+    await click("button.dot-button--messages[aria-label^='Messages']");
     check(document.querySelector(".qq-panel__empty")?.textContent?.includes("No messages"), "QQ panel uses English copy");
     await click(".message-sources button[aria-label='WeChat reminders']");
     check(document.querySelector(".qq-panel__empty")?.textContent?.includes("No reminders"), "WeChat panel uses English copy");
@@ -129,6 +134,11 @@ else {
     check(document.querySelector(".qq-mail-list")?.textContent?.includes("保留邮件主题"), "Mail subjects stay as written");
     await click("button[data-mail-id='mail:1']");
     check(document.querySelector(".qq-mail-body")?.textContent?.includes("No text to display"), "Sanitized empty HTML mail has a translated fallback");
+    for (const locale of ["es", "ja", "ko"] as const) {
+      await switchTo(locale);
+      check(document.documentElement.lang === TRANSLATIONS[locale].localeTag
+        && localStorage.getItem(LOCALE_STORAGE_KEY) === locale, `Settings switches to ${locale} and saves the selection`);
+    }
     await switchTo("zh-CN");
     check(document.documentElement.lang === "zh-CN" && reads === 1, "Switching back keeps mail requests stable");
     await act(async () => { localStorage.setItem(LOCALE_STORAGE_KEY, "en"); window.dispatchEvent(new StorageEvent("storage", { key: LOCALE_STORAGE_KEY, newValue: "en", storageArea: localStorage })); });
@@ -138,6 +148,12 @@ else {
     const translationRoot = createRoot(document.getElementById("root")!);
     await act(async () => { translationRoot.render(<I18nProvider><TranslationWindow /></I18nProvider>); });
     check(document.querySelector("h1")?.textContent === "Quick translation", "A fresh translation window loads the persisted language");
+    const languages = document.querySelectorAll<HTMLSelectElement>(".translation-language-selects select");
+    check(languages.length === 2 && languages[0].getAttribute("aria-label") === "Source language"
+      && languages[1].getAttribute("aria-label") === "Target language"
+      && [...languages].every((select) => ["en", "es", "ja", "ko", "fr", "zh-TW"].every((code) =>
+        [...select.options].some((option) => option.value === code))),
+    "Translation window localizes both language selectors and offers the same languages on each side");
     await click(".translation-window__translate");
     check(document.querySelector("[role='alert']")?.textContent?.includes("Enter source text"), "Translation validation follows the interface language");
     await act(async () => { translationRoot.unmount(); });

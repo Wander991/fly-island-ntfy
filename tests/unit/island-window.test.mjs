@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  MAX_COLLAPSED_ISLAND_WIDTH,
-  MIN_COLLAPSED_ISLAND_WIDTH,
+  AUTO_WIDTH_DEFAULT,
   alignCollapsedIslandWidth,
   getClipboardExpandedHeight,
-  getCollapsedIslandWidth,
   getTodoScrollStartRows,
   getTodoVisualRows,
 } from "../../src/windows/island/layout.ts";
@@ -23,27 +21,13 @@ function withStorage(entries, run) {
   }
 }
 
-test("the collapsed island grows with its text between the min and max widths", () => {
-  assert.equal(getCollapsedIslandWidth(""), MIN_COLLAPSED_ISLAND_WIDTH);
-  assert.equal(getCollapsedIslandWidth("x".repeat(200)), MAX_COLLAPSED_ISLAND_WIDTH);
-  const mid = getCollapsedIslandWidth("abcdefg");
-  assert.ok(mid > MIN_COLLAPSED_ISLAND_WIDTH && mid < MAX_COLLAPSED_ISLAND_WIDTH, String(mid));
-  assert.equal(Number.isInteger(mid), true);
-});
-
-test("plugin slots widen the collapsed island by the width they need, up to the max", () => {
-  assert.equal(getCollapsedIslandWidth("", 42), MIN_COLLAPSED_ISLAND_WIDTH + 42);
-  assert.equal(getCollapsedIslandWidth("", -10), MIN_COLLAPSED_ISLAND_WIDTH);
-  assert.equal(getCollapsedIslandWidth("abcdefg", 1000), MAX_COLLAPSED_ISLAND_WIDTH);
-});
-
 test("the todo list scrolls after as many rows as fit under the max panel height", () => {
-  // 490px is the default and keeps the six rows the todo page always had.
-  assert.equal(getTodoScrollStartRows(490), 6);
-  assert.equal(getTodoScrollStartRows(306), 2);
-  assert.equal(getTodoScrollStartRows(351), 2);
-  assert.equal(getTodoScrollStartRows(352), 3);
-  assert.equal(getTodoScrollStartRows(546), 7);
+  // 490px is the default: eight of the compact 38px rows fit under it (six of the old 46px ones did).
+  assert.equal(getTodoScrollStartRows(490), 8);
+  assert.equal(getTodoScrollStartRows(306), 3);
+  assert.equal(getTodoScrollStartRows(333), 3);
+  assert.equal(getTodoScrollStartRows(334), 4);
+  assert.equal(getTodoScrollStartRows(546), 9);
 });
 
 test("the collapsed width is nudged so the centred island starts on a whole device pixel", () => {
@@ -52,10 +36,10 @@ test("the collapsed width is nudged so the centred island starts on a whole devi
   assert.equal(alignCollapsedIslandWidth(301, 820, 1), 300);
   assert.equal(alignCollapsedIslandWidth(300, 820, 1), 300);
   for (const ratio of [1, 1.25, 1.5, 1.75, 2]) {
-    for (let width = MIN_COLLAPSED_ISLAND_WIDTH; width <= MAX_COLLAPSED_ISLAND_WIDTH; width++) {
-      const aligned = alignCollapsedIslandWidth(width, 820, ratio);
+    for (let width = AUTO_WIDTH_DEFAULT.min; width <= AUTO_WIDTH_DEFAULT.max; width++) {
+      const aligned = alignCollapsedIslandWidth(width, 820, ratio, AUTO_WIDTH_DEFAULT.min, AUTO_WIDTH_DEFAULT.max);
       assert.ok(Math.abs(aligned - width) <= 4, `${width} at ${ratio} -> ${aligned}`);
-      assert.ok(aligned >= MIN_COLLAPSED_ISLAND_WIDTH && aligned <= MAX_COLLAPSED_ISLAND_WIDTH);
+      assert.ok(aligned >= AUTO_WIDTH_DEFAULT.min && aligned <= AUTO_WIDTH_DEFAULT.max);
       assert.equal(Number.isInteger(leftEdge(aligned, ratio)), true, `${width} at ${ratio} -> ${aligned}`);
     }
   }
@@ -99,5 +83,61 @@ test("pages and message sources that are switched off fall back to ones still on
 
 test("the clipboard page fits whole rows and stays short by default", () => {
   assert.equal(getClipboardExpandedHeight(3) - getClipboardExpandedHeight(2), 50);
-  assert.equal(getClipboardExpandedHeight(4), 438);
+  assert.equal(getClipboardExpandedHeight(4), 396);
+});
+
+test("a plugin's page is a page of its own, and disappears with the plugin", async () => {
+  const { isPageEnabled, isPluginPage, pluginPageId, pluginPagesFrom, resolveIslandPage } = await import("../../src/windows/island/features.ts");
+  const page = { page: "plugin:activity-progress", id: "activity-progress", name: { "zh-CN": "任务进度", en: "Task progress" }, icon: "gauge", rows: 2, actions: 1, attention: true };
+  const features = { todo: true, music: true, clipboard: true, shelf: true, qq: true, wechat: true, qqMail: true, pluginPages: [page] };
+  assert.equal(pluginPageId("activity-progress"), "plugin:activity-progress");
+  assert.equal(isPluginPage("plugin:activity-progress"), true);
+  assert.equal(isPluginPage("music"), false);
+  assert.equal(isPageEnabled(page.page, features), true);
+  assert.equal(resolveIslandPage(page.page, features), page.page);
+  // Switching the plugin off must land on a built-in page, not on a blank island.
+  assert.equal(resolveIslandPage(page.page, { ...features, pluginPages: [] }), "todo");
+  assert.equal(isPageEnabled(page.page, { ...features, pluginPages: [] }), false);
+});
+
+test("only enabled plugins that declare a page get one", async () => {
+  const { pluginPagesFrom } = await import("../../src/windows/island/features.ts");
+  const manifest = (id, panel, contributes = ["panel"]) => ({
+    id, name: { "zh-CN": id, en: id }, description: { "zh-CN": id, en: id }, version: "0.1.0", apiVersion: 1,
+    runtime: { command: `${id}.exe` }, permissions: contributes, contributes, settings: [], actions: [],
+    ...(panel ? { panel } : {}),
+  });
+  const installed = {
+    "activity-progress": { manifest: manifest("activity-progress", { icon: "gauge" }), enabled: true, directory: "", development: false, settings: {} },
+    "drink-water": { manifest: manifest("drink-water", { icon: "heart-pulse" }), enabled: true, directory: "", development: false, settings: {} },
+    off: { manifest: manifest("off", { icon: "timer" }), enabled: false, directory: "", development: false, settings: {} },
+    plain: { manifest: manifest("plain", undefined, ["notifications"]), enabled: true, directory: "", development: false, settings: {} },
+    "odd-icon": { manifest: manifest("odd-icon", { icon: "usb" }), enabled: true, directory: "", development: false, settings: {} },
+  };
+  const live = {
+    "activity-progress": {
+      status: "running", quota: [], sessions: [], notifications: [],
+      panel: { headline: "2 项任务", note: null, rows: [{ id: "a" }, { id: "b" }], actions: ["refresh"], attention: true },
+    },
+  };
+  const pages = pluginPagesFrom(installed, live);
+  assert.deepEqual(pages.map((info) => info.id), ["activity-progress", "drink-water", "odd-icon"]);
+  const progress = pages[0];
+  assert.equal(progress.page, "plugin:activity-progress");
+  assert.equal(progress.rows, 2, "the page fits the rows the plugin reports");
+  assert.equal(progress.actions, 1);
+  assert.equal(progress.note, false, "a page with an empty note is sized without a note line");
+  assert.equal(progress.attention, true, "a task needing attention puts a dot on the page's button");
+  assert.equal(pages[1].rows, 0, "a plugin that has not published yet still has a page");
+  assert.equal(pages[2].icon, "puzzle", "an unknown icon falls back to the host's");
+});
+
+test("a clipboard opened in its own window is not kept as the island's page", async () => {
+  const { islandPageFor } = await import("../../src/windows/island/features.ts");
+  const all = { todo: true, music: true, clipboard: true, shelf: true, qq: true, wechat: true, qqMail: true };
+  assert.equal(islandPageFor("clipboard", all, false), "clipboard");
+  // Remembered clipboard page + separate window: the next click on the island opens a real page.
+  assert.equal(islandPageFor("clipboard", all, true), "todo");
+  assert.equal(islandPageFor("clipboard", { ...all, todo: false, music: false }, true), "shelf");
+  assert.equal(islandPageFor("music", all, true), "music");
 });

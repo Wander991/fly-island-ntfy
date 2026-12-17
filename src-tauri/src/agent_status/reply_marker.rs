@@ -14,6 +14,8 @@ use std::{
 
 use serde::Serialize;
 
+use crate::legacy_migration;
+
 /// What the last line of a reply says the session is waiting for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReplyMarker {
@@ -61,21 +63,21 @@ pub(super) fn split_reply(text: &str) -> (Option<ReplyMarker>, &str) {
 }
 
 /// Opens the block; the version lets a newer island replace an older wording.
-const BLOCK_START: &str = "<!-- focusd-island: reply marker v2 -->";
-pub(super) const BLOCK_START_PREFIX: &str = "<!-- focusd-island: reply marker";
-const BLOCK_END: &str = "<!-- /focusd-island: reply marker -->";
+const BLOCK_START: &str = "<!-- fly-island: reply marker v3 -->";
+pub(super) const BLOCK_START_PREFIX: &str = "<!-- fly-island: reply marker";
+const BLOCK_END: &str = "<!-- /fly-island: reply marker -->";
 
 /// The instruction, in the island's own words.
 const BLOCK_BODY: &str = "\
-## Reply status marker (added by FocuSD Island)
+## Reply status marker (added by Fly Island)
 
-End every reply with one extra line that holds only one of these characters, so FocuSD Island can show what this session is waiting for:
+End every reply with one extra line that holds only one of these characters, so Fly Island can show what this session is waiting for:
 
 - `↩` you asked the user a question, or need their decision or input, before you can go on
 - `⋯` you are waiting for a background task you started yourself (a background command, a subagent) and will continue on your own
 - `✓` the work is finished and nothing is needed from the user
 
-Write the character alone on the last line, without backticks, and nothing after it. To stop, switch off \"Reply status marker\" in FocuSD Island's Settings → AI Agent, which deletes this file.";
+Write the character alone on the last line, without backticks, and nothing after it. To stop, switch off \"Reply status marker\" in Fly Island's Settings → AI Agent, which deletes this file.";
 
 pub(super) fn block() -> String {
     format!("{BLOCK_START}\n{BLOCK_BODY}\n{BLOCK_END}")
@@ -142,7 +144,7 @@ pub(super) fn without_block(text: &str) -> String {
 
 /// Under the Claude config folder. Claude Code reads every `rules/*.md` there into each session,
 /// as it reads `CLAUDE.md`, so the island never edits the user's own instructions.
-pub(super) const RULES_FILE: &str = "rules/focusd-island-reply-marker.md";
+pub(super) const RULES_FILE: &str = "rules/fly-island-reply-marker.md";
 
 /// The Claude config folder: `CLAUDE_CONFIG_DIR` when set, else `~/.claude`.
 fn claude_dir() -> Result<PathBuf, String> {
@@ -162,12 +164,20 @@ fn read_text(path: &Path) -> Result<String, String> {
     }
 }
 
+/// Called from `setup` so an old rules file is removed before Claude Code reads it.
+pub(crate) fn init() {
+    std::thread::spawn(|| {
+        if let Ok(dir) = claude_dir() { legacy_migration::remove_legacy_reply_marker_file(&dir); }
+    });
+}
+
 /// Whether the rules file is there.
 #[tauri::command]
 pub async fn get_reply_marker_state() -> Result<ReplyMarkerState, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let dir = claude_dir()?;
         let path = dir.join(RULES_FILE);
+        legacy_migration::remove_legacy_reply_marker_file(&dir);
         Ok(state_of(&read_text(&path)?, &read_text(&dir.join("CLAUDE.md"))?, &path))
     })
     .await
@@ -178,26 +188,30 @@ pub async fn get_reply_marker_state() -> Result<ReplyMarkerState, String> {
 /// island's block comes out of `CLAUDE.md`, and nothing else there changes.
 #[tauri::command]
 pub async fn set_reply_marker(enabled: bool) -> Result<ReplyMarkerState, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let dir = claude_dir()?;
-        let path = dir.join(RULES_FILE);
-        let rules = read_text(&path)?;
-        if enabled && rules != rules_file() {
-            super::write_text_file(&path, &rules_file())?;
-        }
-        if !enabled && is_rules_file(&rules) {
-            fs::remove_file(&path).map_err(|error| format!("Failed to delete {}: {error}", path.display()))?;
-        }
-        let claude_md_path = dir.join("CLAUDE.md");
-        let claude_md = read_text(&claude_md_path)?;
-        let cleaned = without_block(&claude_md);
-        if cleaned != claude_md {
-            super::write_text_file(&claude_md_path, &cleaned)?;
-        }
-        Ok(state_of(&read_text(&path)?, &cleaned, &path))
-    })
-    .await
-    .map_err(|error| format!("Failed to join the CLAUDE.md task: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || apply(enabled))
+        .await
+        .map_err(|error| format!("Failed to join the CLAUDE.md task: {error}"))?
+}
+
+/// `set_reply_marker`'s work; the uninstaller's cleanup calls it too (uninstall.rs).
+pub(super) fn apply(enabled: bool) -> Result<ReplyMarkerState, String> {
+    let dir = claude_dir()?;
+    let path = dir.join(RULES_FILE);
+    legacy_migration::remove_legacy_reply_marker_file(&dir);
+    let rules = read_text(&path)?;
+    if enabled && rules != rules_file() {
+        super::write_text_file(&path, &rules_file())?;
+    }
+    if !enabled && is_rules_file(&rules) {
+        fs::remove_file(&path).map_err(|error| format!("Failed to delete {}: {error}", path.display()))?;
+    }
+    let claude_md_path = dir.join("CLAUDE.md");
+    let claude_md = read_text(&claude_md_path)?;
+    let cleaned = without_block(&legacy_migration::without_legacy_reply_block(&claude_md));
+    if cleaned != claude_md {
+        super::write_text_file(&claude_md_path, &cleaned)?;
+    }
+    Ok(state_of(&read_text(&path)?, &cleaned, &path))
 }
 
 #[cfg(test)]
@@ -218,7 +232,7 @@ mod tests {
 
     #[test]
     fn the_rules_file_holds_the_block_and_an_old_block_comes_out_of_claude_md_cleanly() {
-        let path = Path::new("C:/Users/me/.claude/rules/focusd-island-reply-marker.md");
+        let path = Path::new("C:/Users/me/.claude/rules/fly-island-reply-marker.md");
         let user = "# Global rules\r\n\r\n- reply in Chinese\r\n";
         let state = state_of(&rules_file(), user, path);
         assert!(state.installed && !state.outdated);
@@ -227,11 +241,12 @@ mod tests {
         assert!(!state_of("", user, path).installed);
 
         // An island before v2 put the block into CLAUDE.md: it counts as on, and needs moving.
-        let legacy = format!("{user}\r\n<!-- focusd-island: reply marker v1 -->\r\nold words\r\n{BLOCK_END}\r\n\r\n## After\r\n");
+        let legacy = format!("{user}\r\n<!-- fly-island: reply marker v1 -->\r\nold words\r\n{BLOCK_END}\r\n\r\n## After\r\n");
         let state = state_of("", &legacy, path);
         assert!(state.installed && state.outdated);
         assert_eq!(without_block(&legacy), format!("{user}\r\n## After\r\n"));
         assert_eq!(without_block(user), user);
-        assert!(state_of("<!-- focusd-island: reply marker v1 -->\nx\n<!-- /focusd-island: reply marker -->\n", "", path).outdated);
+        assert!(state_of("<!-- fly-island: reply marker v1 -->\nx\n<!-- /fly-island: reply marker -->\n", "", path).outdated);
     }
+
 }

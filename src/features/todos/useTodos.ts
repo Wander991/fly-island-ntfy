@@ -1,16 +1,27 @@
-import { useCallback, useEffect, useState } from "react";
-import { loadCurrentTodoDate, loadDailyNote, saveCurrentTodoDate, saveDailyNote } from "./storage";
-import type { ArchiveLayout, TodoItem, TodoPageMode } from "./types";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { createTodoId, loadCurrentTodoDate, loadDailyNote, saveCurrentTodoDate, saveDailyNote } from "./storage";
+import type { TodoItem, TodoPageMode } from "./types";
+import type { TodoTimer } from "./timer";
 import { useTodoArchives } from "./useTodoArchives";
 import { useTodoList } from "./useTodoList";
 import { useScheduledTodos } from "./useScheduledTodos";
 import { useTodoRollover } from "./useTodoRollover";
 import { useTodoSaving } from "./useTodoSaving";
+import { normalizeReminderAt, reminderAt } from "./scheduledReminder";
+import { useScheduledReminders } from "./useScheduledReminders";
 
 type TodosOptions = {
   carryOverIncompleteTodos: boolean;
+  todoTimerEnabled?: boolean;
+  rotateTodos?: boolean;
   /** Called after a todo becomes the active one shown on the collapsed island. */
   onStartTodo: () => void;
+  onTimerExpired?: () => void;
+  /** Starting a round may ask for a reminder before its end (todoTimerReminder); called when it is due. */
+  timerReminder?: boolean;
+  onTimerReminder?: (round: TodoTimer) => void;
+  scheduledReminders?: boolean;
+  onScheduledReminder?: () => void;
   /** Called when a manual save has no directory to write to. */
   onMissingSaveDirectory: () => void;
 };
@@ -18,15 +29,40 @@ type TodosOptions = {
 /** The todo notebook: today's list and daily note, archives, markdown saving and the daily rollover. */
 export function useTodos({
   carryOverIncompleteTodos,
+  todoTimerEnabled = false,
+  rotateTodos = false,
   onStartTodo,
+  onTimerExpired,
+  timerReminder = false,
+  onTimerReminder,
+  scheduledReminders = false,
+  onScheduledReminder,
   onMissingSaveDirectory,
 }: TodosOptions) {
-  const list = useTodoList(onStartTodo);
-  const { todos, setTodos, setDraftTodo, activeTodoId, setActiveTodoId } = list;
+  const [todoPageMode, setTodoPageMode] = useState<TodoPageMode>("today");
+  const handleTimerExpired = useCallback(() => {
+    setTodoPageMode("today");
+    onTimerExpired?.();
+  }, [onTimerExpired]);
+  const list = useTodoList(onStartTodo, handleTimerExpired, todoTimerEnabled, rotateTodos, onTimerReminder, timerReminder);
+  const timerTodoIds = useMemo(() => list.timers.map((timer) => timer.todoId), [list.timers]);
+  const { todos, setTodos, setDraftTodo, activeTodoId, setActiveTodoIds } = list;
+  const [reminderTitles, setReminderTitles] = useState<string[]>([]);
+  const notifyScheduled = useCallback((titles: string[]) => {
+    setReminderTitles(titles);
+    setTodoPageMode("today");
+    onScheduledReminder?.();
+  }, [onScheduledReminder]);
+  useScheduledReminders(todos, scheduledReminders, setTodos, notifyScheduled);
+  useEffect(() => {
+    if (reminderTitles.length === 0) return;
+    const timer = window.setTimeout(() => setReminderTitles([]), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [reminderTitles]);
   const [dailyNote, setDailyNote] = useState(loadDailyNote);
   const [currentTodoDate, setCurrentTodoDate] =
     useState<string>(loadCurrentTodoDate);
-  const { archives, upsertArchive } = useTodoArchives();
+  const { archives, upsertArchive, updateArchiveNote } = useTodoArchives();
   const { scheduledTodos, scheduleTodo, deleteScheduledTodo } =
     useScheduledTodos(currentTodoDate, setTodos);
   // Day the next added todo is for; null is the list's own day.
@@ -34,80 +70,74 @@ export function useTodos({
   const draftTodo = list.draftTodo;
   const addListTodo = list.addTodo;
 
-  const addTodo = useCallback(() => {
+  const addTodo = useCallback((time?: string) => {
     const title = draftTodo.trim();
+    const alarm = scheduledReminders ? reminderAt(draftDate ?? currentTodoDate, time) : undefined;
 
     if (draftDate && draftDate > currentTodoDate && title) {
-      scheduleTodo(title, draftDate);
+      scheduleTodo(title, draftDate, alarm);
       setDraftTodo("");
     } else {
-      addListTodo();
+      addListTodo(alarm);
     }
     setDraftDate(null);
-  }, [addListTodo, currentTodoDate, draftDate, draftTodo, scheduleTodo, setDraftTodo]);
-  const [todoPageMode, setTodoPageMode] = useState<TodoPageMode>("today");
-  const [archiveLayout, setArchiveLayout] = useState<ArchiveLayout>("cards");
-  const [selectedArchiveDate, setSelectedArchiveDate] = useState<string | null>(
-    null,
-  );
-  const selectedArchive =
-    archives.find((archive) => archive.date === selectedArchiveDate) ?? null;
-  const { saveDirectory, saveState, saveTodosToDisk, saveTodayTodos } =
+  }, [addListTodo, currentTodoDate, draftDate, draftTodo, scheduleTodo, scheduledReminders, setDraftTodo]);
+  const importMarkdown = useCallback((document: { todos: TodoItem[]; dailyNote: string }) => {
+    setTodos(document.todos);
+    setDailyNote(document.dailyNote);
+  }, [setTodos]);
+  const { saveDirectory, saveState, saveTodosToDisk, saveTodayTodos, fileSyncEnabled } =
     useTodoSaving({
       currentTodoDate,
       todos,
       dailyNote,
       upsertArchive,
       onMissingSaveDirectory,
+      onImport: importMarkdown,
     });
-
-  const showArchive = useCallback(() => {
-    setTodoPageMode("archive");
-    setSelectedArchiveDate(null);
-    setDraftTodo("");
-  }, [setDraftTodo]);
 
   const showToday = useCallback(() => {
     setTodoPageMode("today");
-    setSelectedArchiveDate(null);
     setDraftTodo("");
   }, [setDraftTodo]);
 
   const showDaily = useCallback(() => {
     setTodoPageMode("daily");
-    setSelectedArchiveDate(null);
     setDraftTodo("");
   }, [setDraftTodo]);
 
-  const showUpcoming = useCallback(() => {
-    setTodoPageMode("upcoming");
-    setSelectedArchiveDate(null);
-  }, []);
+  const showNoteHistory = useCallback(() => {
+    setTodoPageMode("noteHistory");
+    setDraftTodo("");
+  }, [setDraftTodo]);
 
-  const selectArchive = useCallback(
-    (date: string) => {
-      if (date === currentTodoDate) {
-        showToday();
+  const showUpcoming = useCallback(() => setTodoPageMode("upcoming"), []);
+  const showCalendar = useCallback(() => setTodoPageMode("calendar"), []);
+
+  // From the calendar: today's list gets it at the top, a later day schedules it.
+  const addTodoForDay = useCallback(
+    (title: string, date: string, time?: string) => {
+      const trimmed = title.trim();
+      if (!trimmed || date < currentTodoDate) return;
+      const alarm = scheduledReminders ? reminderAt(date, time) : undefined;
+      if (date > currentTodoDate) {
+        scheduleTodo(trimmed, date, alarm);
         return;
       }
-
-      setSelectedArchiveDate(date);
-      setTodoPageMode("review");
-      setDraftTodo("");
+      setTodos((current) => [{ id: createTodoId(), title: trimmed, completed: false, createdAt: Date.now(), ...normalizeReminderAt(alarm) }, ...current]);
     },
-    [currentTodoDate, setDraftTodo, showToday],
+    [currentTodoDate, scheduleTodo, scheduledReminders, setTodos],
   );
 
   const startDay = useCallback(
     (nextDate: string, carriedTodos: TodoItem[]) => {
       setTodos(carriedTodos);
       setDailyNote("");
-      setActiveTodoId(null);
+      setActiveTodoIds((ids) => ids.filter((id) => list.timers.some((timer) => timer.todoId === id) && carriedTodos.some((todo) => todo.id === id)));
       setCurrentTodoDate(nextDate);
       setTodoPageMode("today");
-      setSelectedArchiveDate(null);
     },
-    [setActiveTodoId, setTodos],
+    [list.timers, setActiveTodoIds, setTodos],
   );
 
   useTodoRollover({
@@ -115,8 +145,10 @@ export function useTodos({
     todos,
     dailyNote,
     carryOverIncompleteTodos,
+    timerTodoIds,
     saveDirectory,
     saveTodosToDisk,
+    fileSyncEnabled,
     upsertArchive,
     onStartDay: startDay,
   });
@@ -132,17 +164,27 @@ export function useTodos({
   return {
     todos,
     activeTodoId,
+    activeTodoIds: list.activeTodoIds,
+    timer: list.timer,
+    timers: list.timers,
     todoPageMode,
     notebookProps: {
       todos,
       dailyNote,
       draft: list.draftTodo,
       activeTodoId,
+      activeTodoIds: list.activeTodoIds,
+      timer: list.timer,
+      timers: list.timers,
+      durations: list.durations,
+      onDurationChange: list.chooseDuration,
+      todoTimerEnabled,
+      timerReminder,
+      scheduledReminders,
+      reminderTitles,
       currentDate: currentTodoDate,
       pageMode: todoPageMode,
       archives,
-      archiveLayout,
-      selectedArchive,
       saveState,
       draftDate,
       scheduledTodos,
@@ -150,19 +192,20 @@ export function useTodos({
       onDraftDateChange: setDraftDate,
       onAddTodo: addTodo,
       onShowUpcoming: showUpcoming,
+      onShowCalendar: showCalendar,
+      onAddTodoForDay: addTodoForDay,
       onDeleteScheduledTodo: deleteScheduledTodo,
       onToggleTodo: list.toggleTodo,
       onUpdateTodo: list.updateTodoTitle,
       onStartTodo: list.startTodo,
       onDeleteTodo: list.deleteTodo,
-      onReorderTodo: list.reorderTodo,
+      onReorderTodo: list.moveTodoToIndex,
       onSaveToday: saveTodayTodos,
-      onShowArchive: showArchive,
       onShowDaily: showDaily,
+      onShowNoteHistory: showNoteHistory,
       onShowToday: showToday,
       onDailyNoteChange: setDailyNote,
-      onArchiveLayoutChange: setArchiveLayout,
-      onSelectArchive: selectArchive,
+      onUpdateArchivedNote: updateArchiveNote,
     },
   };
 }

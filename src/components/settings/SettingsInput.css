@@ -4,13 +4,13 @@
   height: 34px;
   padding: 0 12px;
   color: var(--color-text);
-  background: var(--color-white-a06, rgba(255, 255, 255, 0.06));
+  background: var(--color-white-a06, rgba(var(--overlay-rgb), 0.06));
   border: 1px solid transparent;
   border-radius: var(--corner-md);
   corner-shape: var(--corner-shape);
   outline: none;
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--island-font-scale, 1));
 }
 
 .settings-input::placeholder {
@@ -27,18 +27,15 @@
 
 .settings-input--mono {
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 12px;
+  font-size: calc(12px * var(--island-font-scale, 1));
 }
 
-/* A short number as a row's control, at the right end of the title line. */
-.settings-input--number {
-  width: 88px;
-  text-align: right;
-}
+.settings-number { display: inline-flex; align-items: center; gap: var(--space-sm); }
 
 .settings-number__unit {
+  font-weight: 400;
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: calc(13px * var(--island-font-scale, 1));
 }
 
 .settings-input:disabled {

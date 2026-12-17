@@ -16,12 +16,13 @@ export const COVER = svg(
     '<rect width="100" height="100" fill="url(#g)"/><circle cx="68" cy="34" r="20" fill="#ffe2a8" opacity=".85"/><path d="M0 78 Q30 58 55 76 T100 70 V100 H0Z" fill="#231942" opacity=".7"/>',
 );
 
-export type TourMedia = "playing" | "paused" | "nocover" | "long" | "nolyrics" | "none";
+export type TourMedia = "playing" | "paused" | "nocover" | "long" | "nolyrics" | "none" | "audioOnly";
 
 const LONG_TITLE = "This Is a Very Long Song Title That Keeps Going (Live at the Royal Albert Hall, 2019 Remaster)";
 
-export function tourMediaState(kind: TourMedia): MediaState {
+export function tourMediaState(kind: TourMedia, withSession = false): MediaState {
   if (kind === "none") return { ...DEFAULT_MEDIA_STATE, updatedAt: now };
+  if (kind === "audioOnly") return { ...DEFAULT_MEDIA_STATE, audioActive: true, audioPeak: 0.5, playbackStatus: "playing", updatedAt: Date.now() };
   return {
     ...DEFAULT_MEDIA_STATE,
     available: true,
@@ -36,6 +37,10 @@ export function tourMediaState(kind: TourMedia): MediaState {
     canNext: true,
     canPrevious: true,
     sourceApp: "QQ音乐",
+    ...(withSession ? {
+      activeSessionId: "QQ音乐",
+      sessions: [{ id: "QQ音乐", label: "QQ音乐", playing: kind !== "paused" }],
+    } : {}),
     updatedAt: Date.now(),
   };
 }
@@ -48,6 +53,7 @@ export const TOUR_LRC = [
   "[01:10.00]吹着前奏望着天空",
   "[01:15.00]我想起花瓣试着掉落",
 ].join("\n");
+export const TOUR_TRANSLATION = TOUR_LRC.replace(/(\])[^\n]+/g, "$1示例翻译");
 
 export const TOUR_CLIPBOARD: ClipboardHistorySnapshot = {
   settings: { enabled: true, captureImages: true, maxItems: 100, shortcut: "Ctrl+Shift+V", shortcutEnabled: true },
@@ -83,6 +89,33 @@ export const TOUR_SESSIONS: AgentSessionSummary[] = [
     lastMessage: "关闭系统代理后国内网站立即恢复，要我继续排查 Clash 吗？",
   },
 ];
+
+/** Tasks a check starts while the tour runs. */
+export const TOUR_STARTED_SESSIONS: AgentSessionSummary[] = [];
+
+/** Sessions of the plugin-market agents, listed only when the island asks for them (`native`). */
+const TOUR_NATIVE_SESSIONS: AgentSessionSummary[] = [
+  {
+    provider: "cursor", sessionId: "c", cwd: "E:\\Projects\\fly-island-website", title: "官网首页动效",
+    model: "composer-2.5", effort: null, phase: "completed", updatedAt: now - 6 * 60_000, turnStartedAt: now - 9 * 60_000,
+    host: { name: "Cursor", exe: null, kind: "editor" }, lastMessage: "首页的岛屿演示已经换成实时版本。",
+  },
+  {
+    provider: "kimiCode", sessionId: "k", cwd: "E:\\Projects\\notes", title: "整理周报",
+    model: null, effort: null, phase: "running", updatedAt: now - 40_000, turnStartedAt: now - 120_000,
+    host: { name: "Kimi Code", exe: null, kind: "terminal" }, lastMessage: "正在汇总本周提交记录。",
+  },
+];
+
+export function tourSessions(native: unknown): AgentSessionSummary[] {
+  const wanted = Array.isArray(native) ? native : [];
+  return [...TOUR_SESSIONS, ...TOUR_STARTED_SESSIONS, ...TOUR_NATIVE_SESSIONS.filter((session) => wanted.includes(session.provider))];
+}
+
+export const TOUR_KIMI_USAGE = {
+  updatedAt: now, plan: null, models: [], source: "kimi",
+  fiveHour: { name: "", used: 18, resetsAt: now + 3 * 3_600_000 }, sevenDay: { name: "", used: 42, resetsAt: now + 4 * 86_400_000 },
+};
 
 export const TOUR_TODOS = [
   { id: "t1", title: "把音乐页重做一遍", completed: false, createdAt: now - 3_600_000 },

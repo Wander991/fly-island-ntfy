@@ -1,8 +1,9 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, type Channel } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen, type EventCallback, type UnlistenFn } from "@tauri-apps/api/event";
-import type { IslandCornerShape, IslandMonitor } from "../../features/appearance/types";
+import type { IslandCornerShape, IslandMonitor, TuckStyle } from "../../features/appearance/types";
 import type { IslandPosition } from "./storage";
-import type { IslandMode, NativeGlassState } from "./types";
+import type { IslandDragSource, IslandMode, NativeGlassState } from "./types";
 
 // Mirrors TOP_ATTACHMENT_CHANGED_EVENT in src-tauri/src/island/top_edge.rs.
 export const TOP_ATTACHMENT_CHANGED_EVENT = "island-top-attachment-changed";
@@ -10,6 +11,11 @@ export const TOP_ATTACHMENT_CHANGED_EVENT = "island-top-attachment-changed";
 /** Whether the island currently sits flush with the top edge of its monitor. */
 export function getIslandTopAttachment(): Promise<boolean> {
   return invoke<boolean>("get_island_top_attachment");
+}
+
+/** Lets WebView2 reclaim caches while the island is tucked or hidden. */
+export function setIslandWebviewMemoryLow(low: boolean) {
+  return invoke<void>("set_island_webview_memory_low", { low });
 }
 
 export function listenIslandTopAttachment(
@@ -21,11 +27,58 @@ export function listenIslandTopAttachment(
 // Mirrors ISLAND_HOVER_CHANGED_EVENT in src-tauri/src/island/passthrough.rs.
 export const ISLAND_HOVER_CHANGED_EVENT = "island-hover-changed";
 
-/** Calls `handler` whenever the cursor enters (`true`) or leaves (`false`) the island shape. */
+const hoverHandlers = new Set<(inside: boolean) => void>();
+let hoverListenPromise: Promise<UnlistenFn> | null = null;
+let hoverUnlisten: UnlistenFn | null = null;
+
+/**
+ * Calls `handler` whenever the cursor enters (`true`) or leaves (`false`) the island shape.
+ * Multiplexed over one native Tauri listener so all island hooks share one IPC bridge callback
+ * and React batches their updates into a single render.
+ */
 export function listenIslandHover(
   handler: (inside: boolean) => void,
 ): Promise<UnlistenFn> {
-  return listen<boolean>(ISLAND_HOVER_CHANGED_EVENT, ({ payload }) => handler(payload));
+  hoverHandlers.add(handler);
+  if (!hoverListenPromise) {
+    const pending = listen<boolean>(ISLAND_HOVER_CHANGED_EVENT, ({ payload }) => {
+      for (const subscriber of [...hoverHandlers]) subscriber(payload);
+    }).then(
+      (stop) => {
+        if (hoverHandlers.size === 0) {
+          stop();
+          if (hoverListenPromise === pending) hoverListenPromise = null;
+        } else {
+          hoverUnlisten = stop;
+        }
+        return stop;
+      },
+      (error: unknown) => {
+        if (hoverListenPromise === pending) hoverListenPromise = null;
+        throw error;
+      },
+    );
+    hoverListenPromise = pending;
+  }
+  const activePromise = hoverListenPromise;
+  let removed = false;
+  const unlisten: UnlistenFn = () => {
+    if (removed) return;
+    removed = true;
+    hoverHandlers.delete(handler);
+    if (hoverHandlers.size === 0) {
+      hoverUnlisten?.();
+      hoverUnlisten = null;
+      if (hoverListenPromise === activePromise) hoverListenPromise = null;
+    }
+  };
+  return activePromise.then(
+    () => unlisten,
+    (error: unknown) => {
+      unlisten();
+      throw error;
+    },
+  );
 }
 
 // 与 src-tauri/src/island/mod.rs 中 start_island_drag 推送的事件名一致。
@@ -42,19 +95,51 @@ export type IslandInteraction = {
   marginY: number;
   expandedHeight: number;
   collapsedWidth: number;
+  collapsedHeight: number;
   customPosition: IslandPosition | null;
   isTucked: boolean;
+  tuckStyle?: TuckStyle;
+  /** Px of the island the "edge" tuck leaves on screen (island/geometry.rs). */
+  tuckEdgeHeight: number;
+  positionLocked: boolean;
   animatePosition: boolean;
   glassEnabled: boolean;
   glassIntensity: number;
   glassTint: string;
   /** Expanded bottom corner radius; the native hit test scales its other corners from it. */
   cornerRadius: number;
+  /** The collapsed bar's corner radius; Rust hit-tests it (island/state.rs). */
+  collapsedCornerRadius: number;
   /** The native hit test follows the island's corner shape. */
   cornerShape: IslandCornerShape;
   /** Which monitor the island sits on; Rust moves it there (src-tauri/src/island/follow.rs). */
   monitorFollow: IslandMonitor;
+  /** A message preview grown with its text (noticeLayout.ts), before scale; null keeps the collapsed size. */
+  noticeWidth: number | null;
+  noticeHeight: number | null;
+  /** Game mode shows a preview without taking clicks (Rust lets the cursor through the island). */
+  clickThrough: boolean;
 };
+
+/** 对应 src-tauri/src/island/glass_capture.rs 的 GlassCaptureRegion：岛屿在窗口里的区域，物理像素。 */
+export type GlassCaptureRegion = { left: number; top: number; width: number; height: number };
+
+/**
+ * Starts the glass's live backdrop: frames come to `onFrame` as raw bytes (glassFrame.ts).
+ * False where the island cannot be left out of the capture; the glass stays a tint then.
+ */
+export function startGlassCapture(onFrame: Channel<ArrayBuffer | number[]>) {
+  return invoke<boolean>("start_glass_capture", { onFrame });
+}
+
+/** null pauses the capture (the island tucked away). */
+export function setGlassCaptureRegion(region: GlassCaptureRegion | null, blur: number) {
+  return invoke("set_glass_capture_region", { region, blur });
+}
+
+export function stopGlassCapture() {
+  return invoke("stop_glass_capture");
+}
 
 export function setIslandLayout(layout: IslandLayout) {
   return invoke("set_island_layout", { layout });
@@ -70,6 +155,11 @@ export function showReadyIsland() {
 
 export function minimizeIsland() {
   return invoke("minimize_island");
+}
+
+/** Query only: a timer must never show a window the user hid to the tray. */
+export function isIslandVisible(): Promise<boolean> {
+  return getCurrentWindow().isVisible();
 }
 
 /**
@@ -95,9 +185,16 @@ export type ForegroundFullscreen = {
   active: boolean;
   /** It fills the monitor the island is on. */
   onIslandMonitor: boolean;
+  /** A recognized browser is in the foreground on the island's monitor. */
+  browserOnIslandMonitor: boolean;
 };
 
 /** The full-screen state at the last native check (every 800 ms). */
+/** Tells the native side game mode's quiet, so a tucked island lets the cursor through over a game. */
+export function setIslandGameQuiet(quiet: boolean) {
+  return invoke("set_island_game_quiet", { quiet });
+}
+
 export function getForegroundFullscreen() {
   return invoke<ForegroundFullscreen>("get_foreground_fullscreen");
 }
@@ -106,8 +203,11 @@ export function listenForegroundFullscreen(handler: (state: ForegroundFullscreen
   return listen<ForegroundFullscreen>(FOREGROUND_FULLSCREEN_CHANGED_EVENT, ({ payload }) => handler(payload));
 }
 
-export function startIslandDrag() {
-  return invoke("start_island_drag");
+export function startIslandDrag(source: IslandDragSource) {
+  return invoke("start_island_drag", {
+    fromHeader: source === "header" ? true : undefined,
+    withCtrl: source === "ctrl" ? true : undefined,
+  });
 }
 
 export function resetIslandPosition() {

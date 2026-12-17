@@ -1,86 +1,217 @@
 <div align="center">
   <img src="src-tauri/icons/mark.svg" alt="Fly Island logo" width="96" height="96">
 
-  <h1>Fly Island</h1>
+  <h1>fly-island</h1>
 
-  <p>English · <a href="README.md">中文</a></p>
-
-  <p>A desktop island for Windows: tasks, clipboard, messages, translation, music and AI status on one small island at the top of your screen.</p>
+  <p>An ultra-lightweight Dynamic Island for Windows: WeChat, QQ and mail messages, multi-session AI agents with quota rings, a music player, to-dos, clipboard history, a file shelf and more. It expands when needed and tucks away when done.</p>
 
   <p>
-    <a href="https://github.com/flyl1u/fly-island/releases/latest">Download</a>
+    <a href="https://island.flyliu.org/">Live Preview</a>
     ·
-    <a href="https://github.com/flyl1u/fly-island/issues">Report an issue</a>
+    <a href="https://github.com/flyl1u/fly-island/releases/latest">Download Release</a>
+    ·
+    <a href="https://github.com/flyl1u/fly-island/issues">Report an Issue</a>
     ·
     <a href="#community">Community</a>
+    ·
+    English · <a href="README.md">中文</a>
   </p>
+
+  <p><a href="CODE_SIGNING_POLICY.md">Code signing policy</a></p>
 
   <p>
     <img alt="Version" src="https://img.shields.io/github/v/release/flyl1u/fly-island?label=version">
     <img alt="Platform" src="https://img.shields.io/badge/platform-Windows-0078D4">
     <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB">
+    <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB">
+    <img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue">
   </p>
+
+  <a href="https://island.flyliu.org/">
+    <img src="docs/assets/promo-preview.webp" alt="Fly Island promo: WeChat, QQ, DingTalk, Feishu and mail alerts, plugin market, multi-session AI agents with eight quota rings, weather and dual battery plugins, on-island approvals, file shelf, music lyrics and theme styles" width="860">
+  </a>
+
+  <p><sub>Click to open the live preview and try it without installing (video captions are in Chinese)</sub></p>
+
+  <p>If it saves you a few window switches, a ⭐ <b>Star</b> helps more people find it.</p>
 </div>
 
 ## What is this?
 
-Fly Island is a lightweight, borderless, always-on-top floating island. It sits at the top of the screen, expands when you need it and tucks away when you are done, so the things you use all day are one glance away instead of one window switch away.
+fly-island is a Windows-first Dynamic Island that lives at the top of your screen. WeChat, QQ and mail messages pop up right on the island. You can see at a glance what Claude Code, Codex and other AI tools are doing and whether they need your approval. Lyrics, to-dos, clipboard history, a file shelf and quick translation live there too. It expands when you need it, tucks away when you are done, and uses about 0.2–0.5% of memory.
 
-## Features
+Want to try it first? The [live preview](https://island.flyliu.org/) runs the real island interface with demo data, and you can click around.
 
-- **Tasks and notes**: today's tasks, the one you are focused on, a daily note and past archives.
-- **Clipboard and file shelf**: text and image clipboard history; drop files on the island and drag them into another app later.
-- **Messages**: QQ and WeChat alerts and several mailboxes, with mail you can read on the island, attachments and HTML bodies included.
-- **Quick translation**: one shortcut away, with a choice of LLM translation services.
-- **AI agents**: the state of your Claude Code and Codex sessions; approve their permission requests on the island, or click one to jump to its window.
-- **Music**: control what is playing, with a live audio waveform and synced lyrics.
+<details>
+<summary><b>Why I built this</b></summary>
 
-The look, size, tucking, shortcuts and every feature can be adjusted in Settings (opened on the island by default, or in a window of its own), and the app updates itself. Your data stays on your computer.
+While working or studying I keep a to-do list in one app, music in another to block out noise and a translation site in a third. I copy and paste code all day and still get pulled into group chats. Switching between all of them is slow and distracting. The iPhone's Dynamic Island gathers notifications, timers and media controls into one small place, and I wanted the same for these everyday tasks on Windows, in something light enough to keep open all day.
 
-## Resource use
+</details>
 
-Collapsed and idle with no music playing (default settings): about 10% of one CPU core (about 0.5% of a 20-core machine in total) and about 330 MB of memory, most of it Windows' own WebView2 (the Edge engine). The Agent page reads the session list once a second, which measured at 0.1% of one core. How it was measured, with the numbers: [idle-usage.md](docs/investigations/idle-usage.md).
+## Most of the time, it's tiny
 
-## Getting started
+When you're not using it, it's just a small pill at the top of the screen: the AI task that's running, unread messages, a music visualizer and your laptop's charge. Choose what shows and in which order by dragging items in the Appearance settings.
 
-1. Download and install from [Releases](https://github.com/flyl1u/fly-island/releases/latest). The installers are not code-signed; if SmartScreen warns, choose "More info → Run anyway".
-2. Move the pointer onto the island at the top of the screen to expand it; the gear button or the tray icon opens Settings.
-3. Mail, translation and AI agents need a one-time setup in Settings. See [mail](docs/mail.md), [AI agents](docs/agent-status-hooks.md), [QQ](docs/qq-notification-compatibility.md) and [WeChat](docs/wechat-reminder-compatibility.md) (in Chinese).
+<p align="center"><img src="docs/assets/screenshots/collapsed-en.webp" alt="The collapsed island with the running AI task, unread count, music visualizer, agent count and laptop charge" width="560"></p>
 
-## Origins
+Click it (or hover, if you prefer) and it expands into the views below.
 
-In the words of the author, [flyl1u](https://github.com/flyl1u):
+## Messages without switching windows
 
-> During everyday work and study, I often write Todo Lists in Obsidian, open music to block out noise, use translation websites, and copy or paste code, passwords, and document snippets.
->
-> Switching between all those windows reduces efficiency and makes it easier to lose focus. I wanted to bring these frequent actions into one lightweight place.
->
-> I thought of the iPhone's Dynamic Island, which gathers notifications, timers, media controls, and other information into a small island, shortening the path for us to get information. Thus, fly-island was born.
+New WeChat, QQ and mail messages pop up on the island: who sent it and what they said, at a glance. Muted group chats only alert you when someone @mentions you. DingTalk, Feishu, WeCom and Telegram are available from the plugin market.
+
+<p align="center"><img src="docs/assets/screenshots/messages-en.webp" alt="WeChat, DingTalk, Feishu, WeCom, QQ and mail messages on the island" width="620"></p>
+
+## Stop babysitting your AI coding tools
+
+Every session from Claude Code, Codex, Cursor, Kimi Code and more shows up on the island: which one is running, which one is done, which one is waiting for you. A row of quota rings shows what's left on each service at once: Claude, Codex, Kimi, Z Code, Antigravity, DeepSeek, WorkBuddy and third-party relays. Hover a ring to see when it resets.
+
+<p align="center"><img src="docs/assets/screenshots/agents-en.webp" alt="AI sessions and quota rings for each service on the island" width="620"></p>
+
+When an agent wants to run a command or edit a file, click Allow or Deny right on the island.
+
+<p align="center"><img src="docs/assets/screenshots/approval-en.webp" alt="Approving a Claude Code command on the island" width="620"></p>
+
+## Music and lyrics
+
+Control whatever player you're using: artwork, progress, skip, plus synced lyrics. The current line can stay visible while the island is collapsed.
+
+<p align="center"><img src="docs/assets/screenshots/music-en.webp" alt="Music player and lyrics on the island" width="620"></p>
+
+## Today's to-dos
+
+Jot down a task, tick it off when done. There's also a daily note, a calendar, timers for several tasks at once and reminders for scheduled tasks.
+
+<p align="center"><img src="docs/assets/screenshots/todo-en.webp" alt="To-do list on the island" width="620"></p>
+
+## Everything you copied, still there
+
+Text, images and files you copy are kept in a history you can search, star and annotate. Click one to copy it again, or drag it straight into another app. Shortcut: `Ctrl+Shift+V`.
+
+<p align="center"><img src="docs/assets/screenshots/clipboard-en.webp" alt="Clipboard history on the island" width="620"></p>
+
+## A shelf for dragging files
+
+Drop files on the island, switch windows, then drag them out where you need them. Handy for moving files between two apps.
+
+<p align="center"><img src="docs/assets/screenshots/shelf-en.webp" alt="File shelf on the island" width="620"></p>
+
+## Quick translation
+
+Open the translator with a global shortcut. It translates between Chinese and English automatically, and between English and Spanish, Japanese or Korean. Keyless services work out of the box, and you can plug in DeepSeek, Qwen and other models.
+
+<p align="center"><img src="docs/assets/screenshots/translation-en.webp" alt="Quick translation on the island" width="620"></p>
+
+## Plugin market
+
+Add what you need from Settings → Plugins: laptop battery, clock and weather, an off-work countdown, screenshot markup with text recognition, eye-care breaks, calendar marks, plus more message sources and AI tools. Plugins you don't install take no space; installed ones appear where they belong and can be switched off anytime.
+
+<p align="center"><img src="docs/assets/screenshots/plugins-en.webp" alt="The plugin market in Settings" width="620"></p>
+
+## Make it yours
+
+Three looks: Classic, Liquid Glass and Frosted Glass (the glass shows what's behind it), each in dark and light. Size, color, corners and font are adjustable too. The interface comes in English, Simplified Chinese, Spanish, Japanese and Korean.
+
+<p align="center"><img src="docs/assets/screenshots/styles-en.webp" alt="Classic, Liquid Glass and Frosted Glass, each in dark and light" width="860"></p>
+
+## Barely there
+
+Keep it open all day: on a Windows laptop with about 15 GB of memory, fly-island uses around 0.3% of it. Playing music or installing plugins can raise that a little.
+
+<p align="center"><img src="docs/assets/screenshots/memory.webp" alt="fly-island using about 0.3% memory in Task Manager" width="620"></p>
+
+## Install
+
+1. Download `fly-island_<version>_x64-setup.exe` from [Releases](https://github.com/flyl1u/fly-island/releases/latest) and run it.
+2. The island appears at the top of your screen. Click it to start.
+3. Turn on the features you want in Settings. New versions install automatically.
+
+<details>
+<summary><b>How do I turn on each feature?</b></summary>
+
+| Feature | How |
+| --- | --- |
+| WeChat alerts | Just stay signed in to WeChat for PC. [Details](docs/wechat-reminder-compatibility.md) |
+| QQ alerts | Stay signed in to QQ and enable system notifications in QQ. [Details](docs/qq-notification-compatibility.md) |
+| Mail | Enable IMAP in your mailbox's web settings, get an app password, and enter it in Settings → Mail. [Details](docs/mail.md) |
+| AI agents | Click Install in Settings → Agent, then restart your terminal. [Details](docs/agent-status-hooks.md) |
+| Translation | Works by default. To use DeepSeek, Qwen, OpenAI and other models, add an API key in Settings → Translation |
+| Plugins | Click Install in Settings → Plugins; each installed plugin gets its own page in the settings sidebar |
+
+</details>
+
+<details>
+<summary><b>Is my data safe?</b></summary>
+
+To-dos, clipboard history and settings stay on your own computer. WeChat and QQ messages are only kept in memory and are gone when you quit. Mail bodies are only fetched when you open them, and never marked as read. Passwords and keys are stored in Windows Credential Manager.
+
+</details>
 
 ## Community
 
-Join the **fly-island user group on WeChat** to discuss the app, report problems, and share suggestions. Scan the QR code below with WeChat to join.
+Scan one of the QR codes with WeChat to join a user group (mostly Chinese-speaking). You can also find a community QR code in the app under Settings → About. English feedback is welcome in [Issues](https://github.com/flyl1u/fly-island/issues).
 
-<p align="center">
-  <img src="docs/assets/wechat-community.jpg" alt="QR code for the fly-island WeChat user group" width="360">
-</p>
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/assets/wechat-community.jpg" alt="Fly Island WeChat community group 3 QR code" width="240"><br>Community group 3</td>
+    <td align="center"><img src="docs/assets/wechat-community-2.jpg" alt="Fly Island WeChat user group 2 QR code" width="240"><br>User group 2</td>
+    <td align="center"><img src="docs/assets/wechat-community-1.jpg" alt="Fly Island WeChat user group 1 QR code" width="240"><br>User group 1</td>
+  </tr>
+</table>
 
-The QR code expires; the current image says it is **valid before November 18**. If it has expired, please [open an issue](https://github.com/flyl1u/fly-island/issues) to request an update.
+<p align="center"><sub>The QR codes are valid until December 15. If they have expired, please let us know in an <a href="https://github.com/flyl1u/fly-island/issues">Issue</a>.</sub></p>
 
-## Build from source
+<details>
+<summary><b>Contributing</b></summary>
 
-You need Windows 10/11, Node.js, pnpm, Rust, Visual Studio C++ Build Tools and WebView2 Runtime.
+### Run from source
+
+You need Windows 10/11, Git, Node.js, pnpm, Rust, Visual Studio C++ Build Tools, and the WebView2 Runtime.
 
 ```powershell
 git clone https://github.com/flyl1u/fly-island.git
 cd fly-island
 pnpm install
-pnpm tauri dev      # development
-pnpm tauri build    # installers
+pnpm tauri dev
 ```
 
-Built with Tauri 2, React 19 + TypeScript and Rust. Releases and in-app updates are described in [docs/updater.md](docs/updater.md) (in Chinese).
+### Submit changes
 
-## License
+Validate the affected scope as required by [AGENTS.md](AGENTS.md), including `pnpm check`. Use the [PR template](.github/pull_request_template.md); PRs to `main` are squash-merged only after the `check` CI job succeeds. See the [Git collaboration rules](AGENTS.md#git-与协作) for merges, rebuilds and force pushes, and the [release guide](docs/updater.md) for publishing. After a large interface change, `node scripts/readme-screenshots.mjs` regenerates the README screenshots.
 
-[MIT](LICENSE). Third-party dependencies and bundled assets keep their own licenses; see the [font notices](src/assets/fonts/README.md) for bundled fonts.
+### Develop a plugin
+
+Test your plugin locally, then open a PR with a demo recording, the author's name, and contact information. Plugins ship after review. See the [plugin development guide](docs/plugins/README.md).
+
+</details>
+
+## Acknowledgments
+
+Thanks to these plugin contributors:
+
+- Eye Care: [zloghs](https://github.com/zloghs) ([#92](https://github.com/flyl1u/fly-island/pull/92))
+- Telegram: [baiyu0111 (云奇)](https://github.com/baiyu0111) ([#134](https://github.com/flyl1u/fly-island/pull/134))
+- CodeBuddy: [yiumanlenong](https://github.com/yiumanlenong) ([#125](https://github.com/flyl1u/fly-island/pull/125))
+- Antigravity: [lilipeng0615-cyber](https://github.com/lilipeng0615-cyber) ([#120](https://github.com/flyl1u/fly-island/pull/120))
+- MiniMax Code: [YTC0408](https://github.com/YTC0408) ([#110](https://github.com/flyl1u/fly-island/pull/110))
+- Device Battery & Audio: [Anobod1119](https://github.com/Anobod1119) ([#106](https://github.com/flyl1u/fly-island/pull/106))
+- Centered clock: [SeanWang114514](https://github.com/SeanWang114514) ([#143](https://github.com/flyl1u/fly-island/pull/143))
+- Relay account balances: [yiumanlenong](https://github.com/yiumanlenong) ([#141](https://github.com/flyl1u/fly-island/pull/141))
+- Apple Music official lyrics and collapsed lyric improvements: [YTC0408](https://github.com/YTC0408) ([#98](https://github.com/flyl1u/fly-island/pull/98))
+- Screenshot annotations, OCR and pinned images: [Philipfanw](https://github.com/Philipfanw) ([#128](https://github.com/flyl1u/fly-island/pull/128))
+- Laptop Battery: [QXiaoLingShang](https://github.com/QXiaoLingShang) ([#126](https://github.com/flyl1u/fly-island/pull/126))
+- Off-work Countdown: [yiumanlenong](https://github.com/yiumanlenong)
+- Calendar Marks: [gyl-coding](https://github.com/gyl-coding)
+
+Thanks to [TixXin](https://github.com/TixXin) for the modularization suggestions and pull request, and to [ShengLin1001](https://github.com/ShengLin1001) for inspiring parts of the project’s development.
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=flyl1u%2Ffly-island&type=date&legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=flyl1u/fly-island&type=date&theme=dark&legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=flyl1u/fly-island&type=date&theme=light&legend=top-left" />
+    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=flyl1u/fly-island&type=date&theme=light&legend=top-left" />
+  </picture>
+</a>

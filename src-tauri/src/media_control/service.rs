@@ -8,6 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 use super::audio::{read_system_audio_peak, set_master_volume, AUDIO_ACTIVE_THRESHOLD};
 use super::session::*;
+use super::timeline;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +33,7 @@ pub(crate) struct MediaState {
     pub(super) track_id: Option<String>,
     pub(super) position_ms: i64,
     pub(super) duration_ms: i64,
+    pub(super) has_timeline: bool,
     pub(super) can_seek: bool,
     pub(super) can_next: bool,
     pub(super) can_previous: bool,
@@ -59,12 +61,14 @@ pub(crate) enum MediaCommand {
     PlayPause,
     Next,
     Previous,
-    ToggleShuffle,
-    CycleRepeat,
 }
 
 pub(crate) fn get_state(target: Option<String>) -> Result<MediaState, String> {
-    on_media_thread(move || read_media_state(target.as_deref()))
+    on_media_thread(move || {
+        let state = read_media_state(target.as_deref())?;
+        super::session_log::record(&state);
+        Ok(state)
+    })
 }
 
 pub(crate) fn get_audio_level() -> Result<AudioLevel, String> {
@@ -108,11 +112,25 @@ pub(crate) fn run_command(
             }
         }
 
-        if let Some(key_command) = command.as_media_key() {
-            send_media_key(key_command);
-            thread::sleep(Duration::from_millis(80));
-        }
+        send_media_key(command.as_media_key());
+        thread::sleep(Duration::from_millis(80));
         read_media_state(None)
+    })
+}
+
+/// A global shortcut only addresses an existing media session. In particular it must not
+/// send a system media key when no session exists, which could launch a dormant player.
+pub(super) fn run_shortcut(command: MediaCommand, target: Option<String>) -> Result<(), String> {
+    on_media_thread(move || {
+        let manager = request_manager()?;
+        let session = match target.as_deref() {
+            Some(id) => session_by_id(&manager, id)?,
+            None => target_session(&manager)?,
+        };
+        if let Some(session) = session {
+            let _ = run_session_command(&session, command)?;
+        }
+        Ok(())
     })
 }
 
@@ -126,22 +144,44 @@ pub(crate) fn seek(position_ms: i64, target: Option<String>) -> Result<MediaStat
                 .ok_or_else(|| "No media is currently playing.".to_string())?,
         };
 
-        let start_ms = session
-            .GetTimelineProperties()
-            .ok()
+        let can_seek = session
+            .GetPlaybackInfo()
+            .and_then(|info| info.Controls())
+            .and_then(|controls| controls.IsPlaybackPositionEnabled())
+            .unwrap_or(false);
+        if !can_seek {
+            return Err("This player does not allow seeking from outside.".to_string());
+        }
+
+        let timeline = session.GetTimelineProperties().ok();
+        let start_ms = timeline
+            .as_ref()
             .and_then(|timeline| timeline.StartTime().ok())
             .map(ticks_to_ms)
             .unwrap_or(0);
-        let ticks = (start_ms + position_ms.max(0)).saturating_mul(10_000);
+        let end_ms = timeline
+            .as_ref()
+            .and_then(|timeline| timeline.EndTime().ok())
+            .map(ticks_to_ms)
+            .unwrap_or(0);
+        let elapsed_ms = if end_ms > start_ms {
+            position_ms.clamp(0, end_ms - start_ms)
+        } else {
+            position_ms.max(0)
+        };
+        let ticks = (start_ms + elapsed_ms).saturating_mul(10_000);
         let operation = session
             .TryChangePlaybackPositionAsync(ticks)
             .map_err(|error| media_error("Failed to request the seek", error))?;
-        if pollster::block_on(operation).unwrap_or(false) {
-            thread::sleep(Duration::from_millis(40));
-            read_media_state_from_manager(&manager, target.as_deref())
-        } else {
-            Err("The media source did not accept the seek.".to_string())
+        if !pollster::block_on(operation).unwrap_or(false) {
+            return Err("The media source did not accept the seek.".to_string());
         }
+        // Players that push no new timeline after a seek would otherwise snap back to the old one.
+        if let Some(id) = session_id(&session) {
+            timeline::seeked(&id, elapsed_ms, current_unix_millis());
+        }
+        thread::sleep(Duration::from_millis(40));
+        read_media_state_from_manager(&manager, target.as_deref())
     })
 }
 
@@ -153,12 +193,11 @@ pub(crate) fn set_volume(level: f32) -> Result<MediaState, String> {
 }
 
 impl MediaCommand {
-    pub(super) fn as_media_key(self) -> Option<VIRTUAL_KEY> {
+    pub(super) fn as_media_key(self) -> VIRTUAL_KEY {
         match self {
-            MediaCommand::PlayPause => Some(VK_MEDIA_PLAY_PAUSE),
-            MediaCommand::Next => Some(VK_MEDIA_NEXT_TRACK),
-            MediaCommand::Previous => Some(VK_MEDIA_PREV_TRACK),
-            MediaCommand::ToggleShuffle | MediaCommand::CycleRepeat => None,
+            MediaCommand::PlayPause => VK_MEDIA_PLAY_PAUSE,
+            MediaCommand::Next => VK_MEDIA_NEXT_TRACK,
+            MediaCommand::Previous => VK_MEDIA_PREV_TRACK,
         }
     }
 }

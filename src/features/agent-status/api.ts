@@ -1,8 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AgentEffortLabels } from "./effortLabels";
+import { emit, listen } from "@tauri-apps/api/event";
 
 // 与 src-tauri/src/agent_status/snapshot.rs 中的 AgentTaskStatus、AgentStatusSnapshot，以及 agent_status/mod.rs 中的 AgentHooksInstallResult 对应。
-export type AgentProvider = "codex" | "claudeCode";
+export type AgentProvider = "codex" | "claudeCode" | "dsh" | "workbuddy" | "plugin" | NativeAgentProvider;
+/** Agents installed from the plugin market; Z Code has quota rings but no sessions yet. */
+export type NativeAgentProvider = "cursor" | "kimiCode" | "codebuddy" | "antigravity" | "hermes" | "zcode" | "relay";
+/** Only these providers install lifecycle hooks and write agent-status.json. */
+export type HookAgentProvider = Exclude<AgentProvider, "dsh" | "workbuddy" | "plugin" | NativeAgentProvider>;
 /** `waiting` (asked the user mid-turn) only comes from the session list, for Claude Code. */
 export type AgentTaskPhase = "idle" | "running" | "waiting" | "completed" | "failed" | "stale";
 
@@ -26,7 +30,7 @@ export type ExternalAgentStatus = AgentTaskStatus & {
   cwd?: string;
 };
 
-export type AgentStatusSnapshot = Record<AgentProvider, AgentTaskStatus> & {
+export type AgentStatusSnapshot = Record<HookAgentProvider, AgentTaskStatus> & {
   updatedAt: number;
   statusPath: string;
   /** Missing in snapshots from builds before plugins could report agents. */
@@ -44,12 +48,14 @@ export type AgentHooksInstallResult = {
 /** Mirrors HookInstallState / AgentHooksState in src-tauri/src/agent_status/hooks_state.rs. */
 export type HookInstallState = "notInstalled" | "outdated" | "current";
 
-export type AgentHooksState = Record<AgentProvider, HookInstallState> & {
+export type AgentHooksState = Record<HookAgentProvider, HookInstallState> & {
   scriptsOutdated: boolean;
 };
 
 /** Mirrors AgentSessionSummary in src-tauri/src/agent_status/sessions.rs. */
 export type AgentSessionSummary = {
+  pluginId?: string;
+  pluginAction?: string | null;
   provider: AgentProvider;
   sessionId: string;
   cwd: string | null;
@@ -64,6 +70,13 @@ export type AgentSessionSummary = {
   host: SessionHost | null;
   /** When the newest prompt was sent (Unix ms): the current or last turn runs from here. */
   turnStartedAt: number | null;
+  /** Latest recorded turn completion, if the provider exposes one. */
+  lastCompletedAt?: number | null;
+  /**
+   * When the user last typed a prompt (Unix ms), not one Claude Code wrote by itself (a background
+   * task's note, another session's message); null when none is known. Missing from older builds.
+   */
+  ownerPromptAt?: number | null;
   /** That newest prompt, shortened like a title. Missing from builds before it was sent. */
   lastPrompt?: string | null;
   /** The tool the current turn called last; null once the turn is over. */
@@ -111,7 +124,7 @@ export type ReplyMarkerState = {
   installed: boolean;
   /** An older wording, or the block still in CLAUDE.md; switching on again replaces it. */
   outdated: boolean;
-  /** The rules file, ~/.claude/rules/focusd-island-reply-marker.md. */
+  /** The rules file, ~/.claude/rules/fly-island-reply-marker.md. */
   path: string;
   /** What switching on writes there. */
   content: string;
@@ -152,9 +165,12 @@ export function getAgentHostIcon(path: string) {
   return invoke<string | null>("get_agent_host_icon", { path });
 }
 
-/** Claude Code and Codex sessions active in the last two hours, running ones first. */
-export function listAgentSessions(windowHours?: number) {
-  return invoke<AgentSessionSummary[]>("list_agent_sessions", { windowHours });
+/**
+ * Recent agent sessions, running ones first. `native` names additional sources to read
+ * ("cursor", "kimiCode", "hermes", "antigravity").
+ */
+export function listAgentSessions(windowHours?: number, native: readonly NativeAgentProvider[] = []) {
+  return invoke<AgentSessionSummary[]>("list_agent_sessions", { windowHours, native });
 }
 
 /**
@@ -190,7 +206,7 @@ export type AgentUsage = {
   models: UsageWindow[];
   plan: string | null;
   /** Where the windows come from. */
-  source?: "hud" | "magpie" | "codex" | "claudeDesktop";
+  source?: "hud" | "magpie" | "codex" | "claudeDesktop" | "kimi" | "zcode" | "antigravity";
 };
 
 /** Claude usage limits from a local magpie gateway, claude-hud's usage snapshot or the Claude desktop app's usage history; null when there is none. */
@@ -201,6 +217,142 @@ export function getAgentUsage() {
 /** Codex's usage limits from its rollout files; null when none reports them. */
 export function getCodexUsage() {
   return invoke<AgentUsage | null>("get_codex_usage");
+}
+
+/** Kimi Code's plan windows, asked with Kimi Code CLI's own sign-in; null when not signed in. */
+export function getKimiUsage() {
+  return invoke<AgentUsage | null>("get_kimi_usage");
+}
+
+/** Z Code's plan windows or trial balances, preferring the saved Coding Plan key; null when no source exists. */
+export function getZcodeUsage() {
+  return invoke<AgentUsage | null>("get_zcode_usage");
+}
+
+/**
+ * Antigravity's model quotas, asked over its own local language server (its `source` is
+ * `"antigravity"`); null when it is not installed or has never reported any.
+ */
+export function getAntigravityUsage() {
+  return invoke<AgentUsage | null>("get_antigravity_usage");
+}
+
+export const ZCODE_USAGE_CHANGED = "zcode-usage-changed";
+export function notifyZcodeUsageChanged(usage: AgentUsage | null) {
+  return emit(ZCODE_USAGE_CHANGED, usage);
+}
+export function onZcodeUsageChanged(callback: (usage: AgentUsage | null) => void) {
+  return listen<AgentUsage | null>(ZCODE_USAGE_CHANGED, ({ payload }) => callback(payload));
+}
+
+/** Mirrors RelayBalance / RelayUsage in relay_usage.rs. These amounts are money, not percentages. */
+export type RelayBalance = {
+  id: string;
+  name: string;
+  adapter: string;
+  currency: string;
+  remaining: number | null;
+  used: number | null;
+  total: number | null;
+  unlimited: boolean;
+  todaySpend: number | null;
+  weekSpend: number | null;
+  monthSpend: number | null;
+  allTimeSpend: number | null;
+  problem: string | null;
+};
+
+export type RelayUsage = { accounts: RelayBalance[]; updatedAt: number };
+
+export type RelayAdapter = "newapi-account" | "newapi-token" | "sub2api" | "custom";
+
+/** Mirrors RelayAccountView in relay_accounts.rs: no token or key ever crosses IPC. */
+export type RelayAccountView = {
+  id: string; name: string; adapter: RelayAdapter; baseUrl: string;
+  userId: string | null; hasAccessToken: boolean; hasRefreshToken: boolean; hasApiKey: boolean; maskedCredential: string | null;
+  endpointPath: string | null; remainingPath: string | null; usedPath: string | null; totalPath: string | null;
+  authMode: string | null; currency: string | null; divisor: number | null;
+};
+
+/** `undefined` secrets keep the stored ones; an empty string clears them. */
+export type RelayAccountInput = {
+  id: string; name: string; adapter: RelayAdapter; baseUrl: string;
+  accessToken?: string | null; refreshToken?: string | null; apiKey?: string | null; userId?: string | null;
+  endpointPath?: string | null; remainingPath?: string | null; usedPath?: string | null; totalPath?: string | null;
+  authMode?: string | null; currency?: string | null; divisor?: number | null;
+};
+
+export function getRelayUsage() { return invoke<RelayUsage>("get_relay_usage"); }
+export function getRelayAccounts() { return invoke<RelayAccountView[]>("get_relay_accounts"); }
+export function saveRelayAccount(input: RelayAccountInput) { return invoke<RelayAccountView[]>("save_relay_account", { input }); }
+export function deleteRelayAccount(id: string) { return invoke<RelayAccountView[]>("delete_relay_account", { id }); }
+/** Ask the island to re-read relay balances right after an account is saved or removed. */
+export const RELAY_USAGE_CHANGED = "relay-usage-changed";
+export function notifyRelayUsageChanged() { return emit(RELAY_USAGE_CHANGED); }
+export function onRelayUsageChanged(callback: () => void) { return listen(RELAY_USAGE_CHANGED, () => callback()); }
+
+export type ZcodeApiPlatform = "bigmodel" | "zai";
+
+/** Mirrors zcode_api_key.rs ApiKeySettings. Only the last four characters of sufficiently long keys are returned. */
+export type ZcodeApiKeySettings = { platform: ZcodeApiPlatform; hasKey: boolean; maskedKey: string | null };
+
+export function getZcodeApiKeySettings() {
+  return invoke<ZcodeApiKeySettings>("get_zcode_api_key_settings");
+}
+
+export function saveZcodeApiKeySettings(platform: ZcodeApiPlatform, apiKey: string | null) {
+  return invoke<ZcodeApiKeySettings>("save_zcode_api_key_settings", { platform, apiKey });
+}
+
+export function clearZcodeApiKey() {
+  return invoke<ZcodeApiKeySettings>("clear_zcode_api_key");
+}
+
+/** Mirrors DshUsage / DshWallet in src-tauri/src/agent_status/dsh_usage.rs. Wallets have no percentage denominator. */
+export type DshUsage = {
+  updatedAt: number;
+  available: boolean;
+  wallets: { currency: "CNY" | "USD"; total: string; granted: string; toppedUp: string }[];
+  source: "dshApi" | "dshAccount";
+};
+
+/** Why DSH is set up but shows no balance; the native side rejects with `dsh:<code>`. */
+export type DshProblem = "noSession" | "customRoute" | "credential" | "timeout" | "network" | "auth" | "http" | "format";
+const DSH_PROBLEMS: readonly DshProblem[] = ["noSession", "customRoute", "credential", "timeout", "network", "auth", "http", "format"];
+
+/** The reason in a rejected `get_dsh_usage`, or null for anything else (an older build, an IPC error). */
+export function dshProblem(error: unknown): DshProblem | null {
+  const code = typeof error === "string" && error.startsWith("dsh:") ? error.slice(4) : "";
+  return DSH_PROBLEMS.find((problem) => problem === code) ?? null;
+}
+
+/** Read-only official wallet query using DSH's saved credential, cached in native memory. Null: DSH not set up. */
+export function getDshUsage() {
+  return invoke<DshUsage | null>("get_dsh_usage");
+}
+
+/** Mirrors WorkbuddyUsage / WorkbuddyState in the native agent-status modules. */
+export type WorkbuddyUsage = { remaining: number; total: number; updatedAt: number };
+export type WorkbuddyState =
+  | { status: "signedOut" | "loginRequired" | "ready" }
+  | { status: "unavailable"; reason?: "curlUnavailable" }
+  | { status: "connected"; usage: WorkbuddyUsage };
+
+export function getWorkbuddyUsage(refreshNow = false, cachedOnly = false) {
+  return invoke<WorkbuddyState>("get_workbuddy_usage", { refreshNow, cachedOnly });
+}
+
+export function openWorkbuddyLogin() {
+  return invoke<void>("open_workbuddy_login");
+}
+
+export function disconnectWorkbuddy() {
+  return invoke<void>("disconnect_workbuddy");
+}
+
+export const WORKBUDDY_USAGE_CHANGED = "workbuddy-usage-changed";
+export function onWorkbuddyUsageChanged(callback: (state: WorkbuddyState) => void) {
+  return listen<WorkbuddyState>(WORKBUDDY_USAGE_CHANGED, ({ payload }) => callback(payload));
 }
 
 export function getAgentHooksState() {
@@ -218,9 +370,4 @@ export function clearAgentProviderStatus(provider: string) {
 
 export function installAgentStatusHooks() {
   return invoke<AgentHooksInstallResult>("install_agent_status_hooks");
-}
-
-/** The effort labels of the plugins switched on (contributes.agentEffortLabels, plugin_host/effort_labels.rs). */
-export function listAgentEffortLabels() {
-  return invoke<AgentEffortLabels>("list_agent_effort_labels");
 }

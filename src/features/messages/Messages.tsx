@@ -1,65 +1,83 @@
-import { useEffect, useState } from "react";
+import { Fragment } from "react";
 import { Bell } from "lucide-react";
 import { useTranslation } from "../../i18n";
+import type { NtfyController } from "../ntfy/useNtfy";
 import { MailPanel, type MailController } from "./mail/MailPanel";
 import { QQNotificationPanel, type QQNotificationsController } from "./qq-notifications/QQNotifications";
 import { WeChatReminderPanel, type WeChatRemindersController } from "./wechat/WeChatReminders";
 import { MessageSourceIcon } from "./MessageSourceIcon";
-import { mailBadgeCount, type MessageSource } from "./messagePreview";
-import type { NtfyController } from "../ntfy/useNtfy";
 import { NtfyPanelBody } from "../ntfy/NtfyPanelBody";
+import { isOfficeSource, mailBadgeCount, messagePanelHeight, type MessageSource } from "./messagePreview";
+import { DEFAULT_SOURCE_ORDER } from "./sourceOrder";
+import { TelegramMessages } from "./telegram/TelegramMessages";
+import type { TelegramNotificationsController } from "./telegram/useTelegramNotifications";
+import { OfficeImPanel } from "./office-im/OfficeImPanel";
+import { useOfficeImSnapshot } from "./office-im/useOfficeIm";
+import { useSourceReorder } from "./useSourceReorder";
+import "./MessageToolbar.css";
+import { PluginMessagesPanel } from "./PluginMessagesPanel";
+import { PLUGIN_RUNTIME_ENABLED } from "../releaseFlags.ts";
 
 export type MessageView = MessageSource;
 
 type MessagesProps = {
+  isOpen?: boolean;
   qqMail: MailController;
   qqNotifications: QQNotificationsController;
   wechatReminders: WeChatRemindersController;
-  /** The ntfy tab lives alongside the other message sources; its panel shows here. */
   ntfy: NtfyController;
+  telegram?: TelegramNotificationsController;
   source: MessageView;
   /** Sources switched on; the tabs of the others are hidden. */
-  enabledSources: Record<MessageSource, boolean>;
+  enabledSources: Partial<Record<MessageSource, boolean>>;
   onSourceChange: (source: MessageView) => void;
   /** Opens the settings window on the mail page, where mailboxes are added. */
   onOpenMailSettings?: () => void;
-  /** Opens Settings → ntfy 通知, where the subscription config now lives. */
-  onOpenNtfySettings?: () => void;
 };
 
-export function messagePanelHeight(source: MessageView, readingMail = false) {
-  return source === "qqMail" && readingMail ? 450 : 350;
+/** The sources whose tabs show, for the reorder hook (hidden ones keep their place). */
+function visibleSources(enabled: MessagesProps["enabledSources"]): MessageSource[] {
+  return DEFAULT_SOURCE_ORDER
+    .filter((source) => source === "plugin" ? PLUGIN_RUNTIME_ENABLED && enabled.plugin === true : enabled[source] === true);
 }
 
-export function MessagesPanel({ qqMail, qqNotifications, wechatReminders, ntfy, source, enabledSources, onSourceChange, onOpenMailSettings, onOpenNtfySettings }: MessagesProps) {
+export { messagePanelHeight };
+
+export function MessagesPanel({ qqMail, qqNotifications, wechatReminders, ntfy, telegram, source: requestedSource, enabledSources, onSourceChange, onOpenMailSettings, isOpen = true }: MessagesProps) {
   const t = useTranslation();
-  const [view, setView] = useState<MessageView>(source);
-
-  // Keep the local tab in step with the active source set from outside (island preview, header bell, etc.).
-  useEffect(() => {
-    setView(source);
-  }, [source]);
-
+  const source = requestedSource === "plugin" && !PLUGIN_RUNTIME_ENABLED
+    ? enabledSources.wechat ? "wechat" : enabledSources.qq ? "qq" : "qqMail"
+    : requestedSource;
   const { snapshot: qq } = qqNotifications;
-  const navigate = (next: MessageView) => {
-    setView(next);
-    onSourceChange(next);
-  };
+  const telegramCount = telegram?.snapshot.items.length ?? 0;
   // ntfy is a first-class message source now, so keep the outer source in sync
   // when the tab is picked (and when a preview on the island is clicked).
-  const openNtfy = () => navigate("ntfy");
   const ntfyCount = ntfy.snapshot.items.length;
+  const office = useOfficeImSnapshot();
+  const visible = visibleSources(enabledSources);
+  const { order, handlers, consumeDragClick } = useSourceReorder(visible);
+  const navigate = (next: MessageView) => { if (!consumeDragClick()) onSourceChange(next); };
+  const tab = (candidate: MessageSource) => {
+    const common = { type: "button" as const, "data-message-source": candidate, "aria-pressed": source === candidate, onClick: () => navigate(candidate), ...handlers(candidate) };
+    if (candidate === "wechat") return <button {...common} aria-label={t.messages.wechatReminders}><MessageSourceIcon source="wechat" /><span className="message-source-label">{t.messages.wechat}</span>{wechatReminders.snapshot.pending && <span className="message-source-dot" aria-label={t.messages.newReminder} />}</button>;
+    if (candidate === "qq") return <button {...common} aria-label={t.messages.qqNotifications}><MessageSourceIcon source="qq" /><span className="message-source-label">QQ</span>{qq.items.length > 0 && <span className="message-source-count">{mailBadgeCount(qq.items.length)}</span>}</button>;
+    if (candidate === "qqMail") return <button {...common} aria-label={t.messages.qqMail}><MessageSourceIcon source="qqMail" /><span className="message-source-label">{t.messages.mail}</span>{qqMail.unreadTotal > 0 && <span className="message-source-count">{mailBadgeCount(qqMail.unreadTotal)}</span>}</button>;
+    if (candidate === "ntfy") return <button {...common} aria-label={t.ntfy.label}><Bell size={16} strokeWidth={1.5} className="message-brand-icon" aria-hidden="true" /><span>ntfy</span>{ntfyCount > 0 && <span className="message-source-count">{mailBadgeCount(ntfyCount)}</span>}</button>;
+    if (candidate === "telegram") return <button {...common}><MessageSourceIcon source="telegram" /><span className="message-source-label">{t.messages.sourceLabels.telegram}</span>{telegramCount > 0 && <span className="message-source-count">{mailBadgeCount(telegramCount)}</span>}</button>;
+    if (isOfficeSource(candidate)) return <button {...common} aria-label={t.messages.office.reminders(t.messages.sourceLabels[candidate])}><MessageSourceIcon source={candidate} /><span className="message-source-label">{t.messages.sourceLabels[candidate]}</span>{office[candidate].pending && <span className="message-source-dot" aria-label={t.messages.newReminder} />}</button>;
+    return <button {...common} aria-label={t.messages.sourceLabels.plugin}><MessageSourceIcon source="plugin" /><span className="message-source-label">{t.messages.sourceLabels.plugin}</span></button>;
+  };
   const navigation = (
-    <div className="message-sources" role="group" aria-label={t.messages.sources}>
-      {enabledSources.qq && <button type="button" aria-label={t.messages.qqNotifications} aria-pressed={view === "qq"} onClick={() => navigate("qq")}><MessageSourceIcon source="qq" /><span>QQ</span>{qq.items.length > 0 && <span className="message-source-count">{mailBadgeCount(qq.items.length)}</span>}</button>}
-      {enabledSources.wechat && <button type="button" aria-label={t.messages.wechatReminders} aria-pressed={view === "wechat"} onClick={() => navigate("wechat")}><MessageSourceIcon source="wechat" /><span>{t.messages.wechat}</span>{wechatReminders.snapshot.pending && <span className="message-source-dot" aria-label={t.messages.newReminder} />}</button>}
-      {enabledSources.qqMail && <button type="button" aria-label={t.messages.qqMail} aria-pressed={view === "qqMail"} onClick={() => navigate("qqMail")}><MessageSourceIcon source="qqMail" /><span>{t.messages.mail}</span>{qqMail.unreadTotal > 0 && <span className="message-source-count">{mailBadgeCount(qqMail.unreadTotal)}</span>}</button>}
-      <button type="button" aria-label={t.ntfy.label} aria-pressed={view === "ntfy"} onClick={openNtfy}><Bell size={16} strokeWidth={1.5} className="message-brand-icon" aria-hidden="true" /><span>ntfy</span>{ntfyCount > 0 && <span className="message-source-count">{mailBadgeCount(ntfyCount)}</span>}</button>
+    <div className="message-sources" role="group" aria-label={t.messages.sources} title={t.messages.reorderHint}>
+      {order.filter((candidate) => visible.includes(candidate)).map((candidate) => <Fragment key={candidate}>{tab(candidate)}</Fragment>)}
     </div>
   );
 
-  if (view === "ntfy") return <NtfyPanelBody controller={ntfy} navigation={navigation} onOpenSettings={onOpenNtfySettings} />;
   if (source === "qqMail") return <MailPanel controller={qqMail} navigation={navigation} onOpenSettings={onOpenMailSettings} />;
+  if (source === "plugin") return <PluginMessagesPanel navigation={navigation} isOpen={isOpen} />;
+  if (isOfficeSource(source)) return <OfficeImPanel source={source} navigation={navigation} />;
   if (source === "wechat") return <WeChatReminderPanel controller={wechatReminders} navigation={navigation} />;
+  if (source === "ntfy") return <NtfyPanelBody controller={ntfy} navigation={navigation} />;
+  if (source === "telegram" && telegram) return <TelegramMessages controller={telegram} navigation={navigation} />;
   return <QQNotificationPanel controller={qqNotifications} navigation={navigation} />;
 }

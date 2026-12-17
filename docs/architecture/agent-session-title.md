@@ -1,5 +1,7 @@
 # AI Agent 会话标题（设计）
 
+> 2026-11-25 更新：收起态仅在会话运行中或等待用户批准/回答且未退出时显示标题。本文提到的完成后保留 3 秒和失败/陈旧标题为旧行为；展开列表及提醒不受影响。
+
 > 状态：**已实施，后经调整**（2026-11-04）。用户确认：小岛显示"Agent 图标 + 会话标题"。
 >
 > **调整（同日，用户确认：统一数据来源）**：Agent 页上线后，标题改为与会话列表同源，直接读 Claude Code / Codex 的会话记录（`list_agent_sessions`），不再依赖 hook 转存的提问。第 5 节的 `capture` 转存与 `agent-*-hook-input.json` 已移除（安装/修复时删除旧文件，旧安装传入的 `capture` 参数被脚本忽略），`get_agent_status` 也不再带 `title`。下文第 4–8 节记录的是最初的实现，标题后备顺序与读取限制在 `sessions.rs`、`session_scan.rs` 中沿用。现在唯一转存的 hook 输入是 Claude Code `Notification`（等待授权），见 [agent-status-hooks.md](../agent-status-hooks.md)。
@@ -76,7 +78,7 @@
 
 ```text
 Agent hook（UserPromptSubmit）
-  └─ focusd-agent-running.cmd <provider> capture
+  └─ fly-island-agent-running.cmd <provider> capture
        ├─ 写运行标记 agent-<provider>-running.flag（不变）
        └─ 把 stdin 原样写入 agent-<provider>-hook-input.json（新增，只转存不解析）
 
@@ -88,7 +90,7 @@ Agent hook（UserPromptSubmit）
 
 - 只有 `UserPromptSubmit` 转存输入。Claude Code 的 `PreToolUse` 仍只写标记：它的输入含工具参数（如整个待写文件），可能很大，且不带新信息。为此运行脚本增加第二个参数 `capture`，没有该参数时行为与现在完全相同，所以未重新安装 hook 的用户不受影响。
 - 同一 Agent 多个会话共用一个 hook-input 文件，后提问的覆盖先提问的，与"显示最近有动静的会话"一致。
-- `Stop` / `StopFailure` 走的 `focusd-agent-status.ps1` 不改。
+- `Stop` / `StopFailure` 走的 `fly-island-agent-status.ps1` 不改。
 
 ## 6. 契约变化
 
@@ -98,9 +100,9 @@ Agent hook（UserPromptSubmit）
 | `get_agent_status` 返回值 | `codex`、`claudeCode` 各新增可选字段 `title?: string` | 只增不改；前端缺字段时不显示标题 |
 | `agent-status.json` | 不变 | — |
 | 应用数据目录 | 新增 `agent-codex-hook-input.json`、`agent-claudeCode-hook-input.json` | 新文件；"清除状态"时一并删除 |
-| `focusd-agent-running.cmd` | 新增可选第二参数 `capture` | 旧调用方式行为不变 |
+| `fly-island-agent-running.cmd` | 新增可选第二参数 `capture` | 旧调用方式行为不变 |
 | hook 受管区块 | `UserPromptSubmit` 的命令多一个 `capture` 参数；标记、签名前缀不变 | 用户点"安装/修复"后生效，旧配置继续只亮灯 |
-| `localStorage` | `focusd-island-settings` 新增布尔字段 `agentTitleEnabled`（缺省为 `true`） | 按现有 normalize 规则补默认值 |
+| `localStorage` | `fly-island-settings` 新增布尔字段 `agentTitleEnabled`（缺省为 `true`） | 按现有 normalize 规则补默认值 |
 
 实施时同步更新 [agent-status-hooks.md](../agent-status-hooks.md)（顺带把其中过时的"运行中为红色"改为蓝色）和 [overview.md](overview.md) 的数据存放位置表。
 
@@ -108,7 +110,7 @@ Agent hook（UserPromptSubmit）
 
 | 位置 | 内容 |
 |---|---|
-| `src-tauri/src/agent_status/hooks/focusd-agent-running.cmd` | `capture` 参数：把 stdin 写入 hook-input 文件 |
+| `src-tauri/src/agent_status/hooks/fly-island-agent-running.cmd` | `capture` 参数：把 stdin 写入 hook-input 文件 |
 | `src-tauri/src/agent_status/claude_hooks.rs`、`codex_hooks.rs` | `UserPromptSubmit` 命令加 `capture` 参数 |
 | `src-tauri/src/agent_status/title.rs`（新增） | 纯逻辑：解析 hook 输入、读记录尾部 / 开头、查 Codex 索引、后备与截断、路径校验 |
 | `src-tauri/src/agent_status/title_cache.rs`（如需要） | 缓存与 Codex 首句提问的内存记录；全局状态封装在模块内部 |

@@ -4,7 +4,6 @@ export type SettingsCategoriesText = {
     basics: string;
     features: string;
     agents: string;
-    extensions: string;
   };
   general: string;
   appearance: string;
@@ -19,13 +18,13 @@ export type SettingsCategoriesText = {
   translation: string;
   /** The file shelf's group on the Clipboard page. */
   shelf: string;
-  /** The AI Agent group's pages. */
+  /** The AI tools page. */
   agents: string;
-  agentConnect: string;
   system: string;
   ntfy: string;
   wechatContent: string;
   agentProviders: string;
+  plugins: string;
   about: string;
 };
 
@@ -35,7 +34,6 @@ export const zhCN: SettingsCategoriesText = {
     basics: "基础",
     features: "功能",
     agents: "AI Agent",
-    extensions: "扩展功能",
   },
   general: "通用",
   appearance: "外观",
@@ -47,12 +45,12 @@ export const zhCN: SettingsCategoriesText = {
   clipboard: "剪贴板与文件",
   translation: "翻译",
   shelf: "文件中转",
-  agents: "会话与提醒",
-  agentConnect: "连接",
+  agents: "AI 工具",
   system: "系统状态",
   ntfy: "ntfy 通知",
   wechatContent: "微信内容",
   agentProviders: "Agent 接入",
+  plugins: "插件",
   about: "关于",
 };
 
@@ -62,7 +60,6 @@ export const en: SettingsCategoriesText = {
     basics: "Basics",
     features: "Features",
     agents: "AI Agent",
-    extensions: "Extensions",
   },
   general: "General",
   appearance: "Appearance",
@@ -74,11 +71,11 @@ export const en: SettingsCategoriesText = {
   clipboard: "Clipboard & files",
   translation: "Translation",
   shelf: "File shelf",
-  agents: "Sessions & alerts",
-  agentConnect: "Connection",
+  agents: "AI Tools",
   system: "System status",
   ntfy: "ntfy notifications",
   wechatContent: "WeChat content",
   agentProviders: "Agent providers",
+  plugins: "Plugins",
   about: "About",
 };

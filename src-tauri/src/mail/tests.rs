@@ -39,6 +39,7 @@ fn inbox(validity: u32, uids: &[u32]) -> Inbox {
                 subject: "主题".into(),
                 received_at: None,
                 unread: true,
+                otp_code: None,
             })
             .collect(),
     }
@@ -358,7 +359,8 @@ fn cached_sync_updates_flags_without_downloading_headers_again() {
 #[test]
 fn a_new_arrival_downloads_only_its_header_and_preserves_cached_titles() {
     let header = "From: new@example.com\r\nSubject: New arrival\r\n\r\n";
-    let script = format!("* OK ready\r\na1 OK login\r\n* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 4] next\r\na2 OK examined\r\n* STATUS INBOX (UNSEEN 2)\r\na3 OK status\r\n* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n* 2 FETCH (UID 2 FLAGS ())\r\n* 3 FETCH (UID 3 FLAGS ())\r\na4 OK flags\r\n* 3 FETCH (UID 3 FLAGS () BODY[HEADER]<0> {{{}}}\r\n{header})\r\na5 OK header\r\n", header.len());
+    let body = "Content-Type: text/plain\r\n\r\nNews";
+    let script = format!("* OK ready\r\na1 OK login\r\n* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 4] next\r\na2 OK examined\r\n* STATUS INBOX (UNSEEN 2)\r\na3 OK status\r\n* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n* 2 FETCH (UID 2 FLAGS ())\r\n* 3 FETCH (UID 3 FLAGS ())\r\na4 OK flags\r\n* 3 FETCH (UID 3 FLAGS () BODY[HEADER]<0> {{{}}}\r\n{header})\r\na5 OK header\r\n* 3 FETCH (UID 3 BODY[]<0> {{{}}}\r\n{body})\r\na6 OK peek\r\n", header.len(), body.len());
     let (client, output) = client(script);
     let mut session = client.login("user@qq.com", "test-secret").unwrap();
     let cached = inbox(7, &[1, 2]);
@@ -371,7 +373,8 @@ fn a_new_arrival_downloads_only_its_header_and_preserves_cached_titles() {
     assert_eq!(state.accept(0, next).unwrap().1.as_deref(), Some("7:3"));
     let commands = String::from_utf8(output.lock().unwrap().clone()).unwrap();
     assert!(commands.contains("UID FETCH 3 (UID FLAGS INTERNALDATE BODY.PEEK[HEADER]"));
-    assert_eq!(commands.matches("BODY.PEEK").count(), 1);
+    assert_eq!(commands.matches("BODY.PEEK[HEADER]").count(), 1);
+    assert_eq!(commands.matches("BODY.PEEK[]").count(), usize::from(crate::release_flags::MAIL_OTP_ENABLED));
 }
 
 #[test]
@@ -611,6 +614,9 @@ fn attachment_file_names_are_safe_and_never_overwrite() {
     assert_eq!(safe_file_name("name. . "), "name");
     assert_eq!(safe_file_name(""), "attachment");
     assert_eq!(safe_file_name("x\r\ny.doc"), "x__y.doc");
+    // Four bytes but not four ASCII characters: once sliced mid-character and panicked.
+    assert_eq!(safe_file_name("1月.xlsx"), "1月.xlsx");
+    assert_eq!(safe_file_name("A股.pdf"), "A股.pdf");
     assert!(safe_file_name(&format!("{}.pdf", "长".repeat(400))).chars().count() <= 150);
 
     let dir = std::env::temp_dir().join(format!("fly-attachments-{}", std::process::id()));
@@ -878,4 +884,36 @@ fn crashes_long_ago_do_not_count_toward_the_limit() {
     }
     // Ten minutes after the first crash it has left the window.
     assert!(policy.allow_restart(start + Duration::from_secs(10 * 60 + 1)));
+}
+
+#[test]
+fn inline_images_labelled_octet_stream_are_inlined_by_file_name() {
+    let body = r#"<p>两张图</p><img src="cid:img1@qq"><img src="cid:img2@qq">"#;
+    let mime = "Content-Type: text/html; charset=utf-8\r\n\r\n";
+    let first = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4";
+    let second = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR5";
+    // 第二张图被标成 application/octet-stream，只能靠文件名认出是 JPEG
+    let structure = format!(
+        "((\"TEXT\" \"HTML\" (\"CHARSET\" \"UTF-8\") NIL NIL \"8BIT\" {} 1)(\"IMAGE\" \"PNG\" (\"NAME\" \"img1.png\") \"<img1@qq>\" NIL \"BASE64\" {})(\"APPLICATION\" \"OCTET-STREAM\" (\"NAME\" \"Photo.JPG\") \"<img2@qq>\" NIL \"BASE64\" {}) \"RELATED\")",
+        body.len(),
+        first.len(),
+        second.len()
+    );
+    let script = format!(
+        "* OK ready\r\na1 OK login\r\n* 1 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\na2 OK [READ-ONLY] examined\r\n* 1 FETCH (UID 9 BODYSTRUCTURE {structure})\r\na3 OK structure\r\n* 1 FETCH (UID 9 BODY[1.MIME] {{{}}}\r\n{mime} BODY[1] {{{}}}\r\n{body})\r\na4 OK body\r\n* 1 FETCH (UID 9 BODY[2] {{{}}}\r\n{first} BODY[3] {{{}}}\r\n{second})\r\na5 OK images\r\n",
+        mime.len(),
+        body.len(),
+        first.len(),
+        second.len()
+    );
+    let (client, _) = client(script);
+    let mut session = client.login("user@qq.com", "test-secret").unwrap();
+    let content = fetch_content(&mut session, "7:9").unwrap();
+    assert!(content
+        .content
+        .contains(&format!("data:image/png;base64,{first}")));
+    assert!(content
+        .content
+        .contains(&format!("data:image/jpeg;base64,{second}")));
+    assert!(!content.content.contains("cid:"));
 }

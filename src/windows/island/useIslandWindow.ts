@@ -1,14 +1,18 @@
-import { getEffectiveAppearanceMode } from "../../features/appearance/settings";
+import { glassCaptureBlur, isGlass } from "../../features/appearance/settings";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DEFAULT_SETTINGS } from "../../features/appearance/settings";
 import type { IslandSettings } from "../../features/appearance/types";
+import { shapedSettings } from "../../features/appearance/islandShape";
 import * as islandApi from "./api";
 import { clearIslandPosition } from "./storage";
+import { setIslandTopEdgeCapsule } from "./topEdge";
 import { useIslandPosition } from "./useIslandPosition";
+import { useGlassCapture } from "./useGlassCapture";
 import { useNativeLayout } from "./useNativeLayout";
 import { useSettingsPositionReset } from "./useSettingsPositionReset";
 import type { IslandMode, NativeGlassState } from "./types";
+import { isIslandPickerOpen } from "../../lib/islandPicker";
 
 type IslandWindowOptions = {
   mode: IslandMode;
@@ -17,8 +21,13 @@ type IslandWindowOptions = {
   setSettings: (settings: IslandSettings) => void;
   expandedIslandHeight: number;
   collapsedIslandWidth: number;
-  onCollapse: () => void;
+  /** A grown message preview's size, and whether clicks pass through it (useMessageNotice). */
+  notice: IslandNotice;
+  onCollapse: (reason: "focus_lost") => void;
+  nativeHoverRef: { readonly current: boolean };
 };
+
+export type IslandNotice = { width: number | null; height: number | null; clickThrough: boolean };
 
 /** Keeps the native island window (size, position, glass, focus) in sync with the island's state. */
 export function useIslandWindow({
@@ -28,13 +37,14 @@ export function useIslandWindow({
   setSettings,
   expandedIslandHeight,
   collapsedIslandWidth,
+  notice,
   onCollapse,
+  nativeHoverRef,
 }: IslandWindowOptions) {
   const syncNativeLayout = useNativeLayout(settings);
-  const { isPositionDetached, setIsPositionDetached, islandPositionRef, startIslandDrag } = useIslandPosition();
-  const [reducedMotion, setReducedMotion] = useState(
-    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-  );
+  // The glass's live backdrop: what is behind the island, blurred (glass_capture.rs).
+  useGlassCapture(isGlass(settings.material), isTucked, glassCaptureBlur(settings.material, settings.glassBlur));
+  const { isPositionDetached, setIsPositionDetached, islandPositionRef, startIslandDrag } = useIslandPosition(settings.positionLocked);
   const [nativeGlassState, setNativeGlassState] =
     useState<NativeGlassState>("disabled");
   const didShowInitialWindow = useRef(false);
@@ -45,36 +55,47 @@ export function useIslandWindow({
       nextExpandedHeight: number,
       nextCollapsedWidth: number,
       nextIsTucked: boolean,
+      nextNotice: IslandNotice,
     ) => {
+      // The capsule floats below the top edge as a pill (islandShape.ts).
+      const shaped = shapedSettings(nextSettings);
       try {
         const glassState = await islandApi.setIslandInteraction({
           mode: nextMode,
           collapsedScale: nextSettings.collapsedScale,
           expandedScale: nextSettings.expandedScale,
-          marginY: nextSettings.marginY,
+          marginY: shaped.marginY,
           expandedHeight: nextExpandedHeight,
           collapsedWidth: nextCollapsedWidth,
+          collapsedHeight: nextSettings.collapsedHeight,
           customPosition: islandPositionRef.current,
           isTucked: nextIsTucked,
-          animatePosition: !reducedMotion,
-          glassEnabled: getEffectiveAppearanceMode(nextSettings.appearanceMode) === "liquidGlass",
+          tuckStyle: nextSettings.tuckStyle,
+          tuckEdgeHeight: nextSettings.tuckEdgeHeight,
+          positionLocked: nextSettings.positionLocked,
+          animatePosition: true,
+          glassEnabled: isGlass(nextSettings.material),
           glassIntensity: nextSettings.glassIntensity,
           glassTint: nextSettings.islandBackgroundColor,
           cornerRadius: nextSettings.islandCornerRadius,
+          collapsedCornerRadius: shaped.collapsedCornerRadius,
           cornerShape: nextSettings.islandCornerShape,
           monitorFollow: nextSettings.islandMonitor,
+          noticeWidth: nextNotice.width,
+          noticeHeight: nextNotice.height,
+          clickThrough: nextNotice.clickThrough,
         });
         setNativeGlassState(glassState);
       } catch (error) {
         console.error("Failed to sync island interaction", error);
         setNativeGlassState(
-          getEffectiveAppearanceMode(nextSettings.appearanceMode) === "liquidGlass"
+          isGlass(nextSettings.material)
             ? "css-fallback"
             : "disabled",
         );
       }
     },
-    [islandPositionRef, reducedMotion],
+    [islandPositionRef],
   );
 
   const showReadyIsland = useCallback(async () => {
@@ -113,13 +134,7 @@ export function useIslandWindow({
     }
   }, [islandPositionRef, setIsPositionDetached, setSettings, settings, syncNativeLayout]);
   useSettingsPositionReset(resetIslandPosition);
-
-  useEffect(() => {
-    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const updateReducedMotion = () => setReducedMotion(query.matches);
-    query.addEventListener("change", updateReducedMotion);
-    return () => query.removeEventListener("change", updateReducedMotion);
-  }, []);
+  useEffect(() => setIslandTopEdgeCapsule(settings.islandShape === "capsule"), [settings.islandShape]);
 
   // One native call at a time, and only the latest state once it returns. An Agent page that
   // opens measures its card row several times in a few frames; sending each height as its own
@@ -133,6 +148,7 @@ export function useIslandWindow({
       expandedIslandHeight,
       collapsedIslandWidth,
       isTucked,
+      notice,
     );
     if (queue.running) return;
     queue.running = true;
@@ -151,17 +167,26 @@ export function useIslandWindow({
   }, [
     expandedIslandHeight,
     collapsedIslandWidth,
+    notice.width,
+    notice.height,
+    notice.clickThrough,
     isTucked,
     mode,
+    settings.tuckStyle,
+    settings.tuckEdgeHeight,
     settings.marginY,
-    settings.appearanceMode,
+    settings.islandShape,
+    settings.material,
     settings.glassIntensity,
     settings.islandBackgroundColor,
     settings.collapsedScale,
+    settings.collapsedHeight,
     settings.expandedScale,
     settings.islandCornerRadius,
+    settings.collapsedCornerRadius,
     settings.islandCornerShape,
     settings.islandMonitor,
+    settings.positionLocked,
     showReadyIsland,
     syncNativeInteraction,
   ]);
@@ -169,12 +194,22 @@ export function useIslandWindow({
   useEffect(() => {
     let didCancel = false;
     let unlisten: (() => void) | null = null;
+    let focusLossTimer: number | undefined;
 
     void getCurrentWindow()
       .onFocusChanged(({ payload: focused }) => {
-        if (!focused && mode === "expanded") {
-          onCollapse();
+        window.clearTimeout(focusLossTimer);
+        if (focused || mode !== "expanded" || isIslandPickerOpen()) return;
+        if (settings.expandTrigger !== "hover") {
+          onCollapse("focus_lost");
+          return;
         }
+        const stillOverIsland = () => nativeHoverRef.current || document.querySelector(".island:hover");
+        if (stillOverIsland()) return;
+        // A brief excursion must honor the hover delay even if WebView2 loses focus during it.
+        focusLossTimer = window.setTimeout(() => {
+          if (!stillOverIsland() && !isIslandPickerOpen()) onCollapse("focus_lost");
+        }, settings.hoverCollapseDelayMs);
       })
       .then((nextUnlisten) => {
         if (didCancel) {
@@ -189,9 +224,10 @@ export function useIslandWindow({
 
     return () => {
       didCancel = true;
+      window.clearTimeout(focusLossTimer);
       unlisten?.();
     };
-  }, [onCollapse, mode]);
+  }, [nativeHoverRef, onCollapse, mode, settings.expandTrigger, settings.hoverCollapseDelayMs]);
 
   return { isPositionDetached, nativeGlassState, minimizeIsland, startIslandDrag, resetIslandPosition };
 }

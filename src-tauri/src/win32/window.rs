@@ -5,18 +5,25 @@ use windows::{
     core::BOOL,
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
-        Graphics::Gdi::{MonitorFromWindow, SetWindowRgn, MONITOR_DEFAULTTONEAREST},
+        Graphics::{
+            Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE},
+            Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+        },
         System::Threading::{AttachThreadInput, GetCurrentThreadId},
         UI::{
+            HiDpi::{
+                SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT,
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            },
             Input::KeyboardAndMouse::IsWindowEnabled,
             Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER},
             WindowsAndMessaging::{
                 AllowSetForegroundWindow, BringWindowToTop, EnumWindows, FlashWindowEx, IsGUIThread,
-                FLASHWINFO, FLASHW_ALL, FLASHW_TIMERNOFG, GetClassNameW, GetCursorPos,
+                FLASHWINFO, FLASHWINFO_FLAGS, FLASHW_ALL, FLASHW_STOP, FLASHW_TIMERNOFG, GetClassNameW, GetClientRect, GetCursorPos,
                 GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowPlacement,
-                GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SendMessageTimeoutW,
-                SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GW_OWNER, SMTO_ABORTIFHUNG,
-                SMTO_BLOCK, SMTO_ERRORONEXIT, SW_RESTORE, WINDOWPLACEMENT, WM_NULL,
+                GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, GetAncestor, IsIconic, IsWindowVisible, SendMessageTimeoutW,
+                SetForegroundWindow, ShowWindow, ShowWindowAsync, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SMTO_ABORTIFHUNG,
+                SMTO_BLOCK, SMTO_ERRORONEXIT, SW_RESTORE, SW_SHOW, WINDOWPLACEMENT, WM_NULL,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             },
         },
@@ -25,6 +32,28 @@ use windows::{
 
 /// Class names are at most 256 UTF-16 units including the terminator.
 const MAX_CLASS_NAME_UNITS: usize = 256;
+
+/// Windows shell, taskbar, thumbnail-preview and snap-assist windows whose UI threads must
+/// never be attached with `AttachThreadInput`: doing so while one of them is in front stalled
+/// Explorer (contributor patch).
+fn is_shell_or_taskbar_window(window: HWND) -> bool {
+    if window.is_invalid() {
+        return false;
+    }
+    matches!(
+        class_name(window).as_str(),
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "TaskListThumbnailWnd"
+            | "MSTaskListWClass"
+            | "ThumbnailDeviceHelperWnd"
+            | "XamlExplorerHostIslandWindow"
+            | "MultitaskingViewFrame"
+            | "Windows.UI.Core.CoreWindow"
+            | "Progman"
+            | "WorkerW"
+    )
+}
 
 /// Calls `visit` for every top-level window, in z-order. Fails only when the
 /// enumeration itself fails.
@@ -73,6 +102,32 @@ pub(crate) fn class_name(window: HWND) -> String {
 pub(crate) fn has_owner(window: HWND) -> bool {
     // SAFETY: GetWindow takes the HWND by value and fails for invalid windows.
     unsafe { GetWindow(window, GW_OWNER) }.is_ok_and(|owner| !owner.is_invalid())
+}
+
+/// The window's style and extended style bits; zero for invalid windows.
+pub(crate) fn styles(window: HWND) -> (u32, u32) {
+    // SAFETY: GetWindowLongPtrW takes the HWND by value and returns 0 for invalid windows.
+    unsafe {
+        (
+            GetWindowLongPtrW(window, GWL_STYLE) as u32,
+            GetWindowLongPtrW(window, GWL_EXSTYLE) as u32,
+        )
+    }
+}
+
+/// The top-level window that owns `window` (itself when it has no owner).
+pub(crate) fn root_owner(window: HWND) -> HWND {
+    // SAFETY: GetAncestor takes the HWND by value and returns null for invalid windows.
+    unsafe { GetAncestor(window, GA_ROOTOWNER) }
+}
+
+/// Asks a hidden or minimized window of another app to show itself (`SW_RESTORE` when minimized,
+/// else `SW_SHOW`) without waiting for its thread. Only for clients known to cope with it.
+pub(crate) fn show_async(window: HWND) {
+    let command = if is_minimized(window) { SW_RESTORE } else { SW_SHOW };
+    // SAFETY: ShowWindowAsync takes the HWND by value, posts the request and fails for invalid
+    // windows; the return value only reports the previous visibility.
+    let _ = unsafe { ShowWindowAsync(window, command) };
 }
 
 /// Restored (non-minimized, non-maximized) rectangle of `window`; `None` when it
@@ -161,9 +216,74 @@ pub(crate) fn window_rect(window: HWND) -> Option<RECT> {
     Some(rect)
 }
 
+pub(crate) fn client_screen_rect(window: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    let mut origin = POINT::default();
+    // SAFETY: The APIs validate the window handle and only write to the supplied RECT and POINT.
+    unsafe {
+        GetClientRect(window, &mut rect).ok()?;
+        ClientToScreen(window, &mut origin).ok().ok()?;
+    }
+    Some(RECT {
+        left: origin.x,
+        top: origin.y,
+        right: origin.x + rect.right,
+        bottom: origin.y + rect.bottom,
+    })
+}
+
+/// Full rectangle of the monitor `window` is mostly on (taskbar included); `None`
+/// when it cannot be read.
+pub(crate) fn monitor_rect(window: HWND) -> Option<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: MonitorFromWindow with DEFAULTTONEAREST always returns a monitor;
+    // GetMonitorInfoW writes only into the local `info`, whose cbSize is set.
+    unsafe {
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).as_bool().then_some(info.rcMonitor)
+    }
+}
+
+struct PerMonitorV2Guard(DPI_AWARENESS_CONTEXT);
+
+impl PerMonitorV2Guard {
+    fn enter() -> Option<Self> {
+        // SAFETY: updates only the calling thread's DPI awareness context; restored on drop.
+        let previous = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        (!previous.0.is_null()).then_some(Self(previous))
+    }
+}
+
+impl Drop for PerMonitorV2Guard {
+    fn drop(&mut self) {
+        // SAFETY: restores the context returned by SetThreadDpiAwarenessContext on this thread.
+        let _ = unsafe { SetThreadDpiAwarenessContext(self.0) };
+    }
+}
+
+/// Full rectangle of the monitor under the cursor (taskbar included), or the nearest one.
+pub(crate) fn cursor_monitor_rect() -> Option<RECT> {
+    let _dpi = PerMonitorV2Guard::enter();
+    let cursor = cursor_position()?;
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: MonitorFromPoint with DEFAULTTONEAREST always returns a monitor;
+    // GetMonitorInfoW writes only into the local `info`, whose cbSize is set.
+    unsafe {
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).as_bool().then_some(info.rcMonitor)
+    }
+}
+
 /// Cursor position in screen coordinates; `None` when it cannot be read (for
 /// example on the secure desktop).
 pub(crate) fn cursor_position() -> Option<POINT> {
+    let _dpi = PerMonitorV2Guard::enter();
     let mut cursor = POINT::default();
     // SAFETY: GetCursorPos writes only into the valid local `cursor`.
     unsafe { GetCursorPos(&mut cursor) }.ok()?;
@@ -229,7 +349,9 @@ pub(crate) fn activate_from_background(window: HWND) -> bool {
     // SAFETY: both calls take only plain values; a null HWND yields thread id 0.
     let (foreground_thread, own_thread) =
         unsafe { (GetWindowThreadProcessId(foreground, None), GetCurrentThreadId()) };
-    let attach = foreground_thread != 0 && foreground_thread != own_thread;
+    let attach = foreground_thread != 0
+        && foreground_thread != own_thread
+        && !is_shell_or_taskbar_window(foreground);
     // SAFETY: AttachThreadInput takes two thread ids and a flag; each attach is
     // undone below before returning, whatever SetForegroundWindow did.
     unsafe {
@@ -273,7 +395,9 @@ pub(crate) fn force_foreground(window: HWND) -> bool {
         let _ = IsGUIThread(true);
         (GetWindowThreadProcessId(foreground, None), GetCurrentThreadId())
     };
-    let attach = foreground_thread != 0 && foreground_thread != own_thread;
+    let attach = foreground_thread != 0
+        && foreground_thread != own_thread
+        && !is_shell_or_taskbar_window(foreground);
     // SAFETY: AttachThreadInput takes two thread ids and a flag; the attach is undone below
     // whatever happened. BringWindowToTop and SetForegroundWindow take the HWND by value.
     unsafe {
@@ -289,15 +413,65 @@ pub(crate) fn force_foreground(window: HWND) -> bool {
 
 /// Flashes `window`'s taskbar button until it is activated, when it cannot be brought to the front.
 pub(crate) fn flash(window: HWND) {
+    set_flashing(window, FLASHW_ALL | FLASHW_TIMERNOFG);
+}
+
+/// Hands the foreground back only if the island still owns it. Windows flashes the target's
+/// taskbar button when it denies the transfer, so immediately clear that attention request.
+pub(crate) fn return_foreground(current: HWND, previous: HWND) {
+    if current != foreground_window() || !is_visible(previous) || is_minimized(previous) {
+        return;
+    }
+    if !bring_to_foreground(previous) {
+        set_flashing(previous, FLASHW_STOP);
+    }
+}
+
+fn set_flashing(window: HWND, flags: FLASHWINFO_FLAGS) {
     let info = FLASHWINFO {
         cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
         hwnd: window,
-        dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
+        dwFlags: flags,
         uCount: 0,
         dwTimeout: 0,
     };
     // SAFETY: `info` is a valid local FLASHWINFO with cbSize set; the HWND is passed by value.
     let _ = unsafe { FlashWindowEx(&info) };
+}
+
+/// Turns off the animation Windows plays when `window` is shown or hidden, so it
+/// appears in place at once. Returns whether DWM accepted it.
+pub(crate) fn disable_show_animation(window: HWND) -> bool {
+    let disabled = BOOL::from(true);
+    // SAFETY: the attribute takes a BOOL; the pointer and size describe `disabled`,
+    // which lives until the call returns. An invalid HWND only makes it fail.
+    unsafe {
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&disabled as *const BOOL).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        )
+    }
+    .is_ok()
+}
+
+/// Draws `window`'s title bar dark or light, whatever the Windows colour mode. Only DWM is asked,
+/// so the window's theme (and with it the webviews' preferred colour scheme) stays as it is.
+/// Returns whether DWM accepted it.
+pub(crate) fn set_dark_title_bar(window: HWND, dark: bool) -> bool {
+    let value = BOOL::from(dark);
+    // SAFETY: the attribute takes a BOOL; the pointer and size describe `value`,
+    // which lives until the call returns. An invalid HWND only makes it fail.
+    unsafe {
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&value as *const BOOL).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        )
+    }
+    .is_ok()
 }
 
 #[cfg(test)]
@@ -315,6 +489,7 @@ mod tests {
         assert_eq!(normal_position(HWND::default()).map(|_| ()), None);
         assert!(!is_visible(HWND::default()));
         assert!(!notify_icon_exists(HWND::default(), 1));
+        assert!(!disable_show_animation(HWND::default()));
     }
 
     #[test]

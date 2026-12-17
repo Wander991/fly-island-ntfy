@@ -1,28 +1,27 @@
 import { readString, writeString } from "../../lib/storage.ts";
+// Whether the community invite was seen: until the user first clicks the island's settings button,
+// About in the sidebar or the group row, those carry a red dot. Never reset, upgrades included.
+export const COMMUNITY_INVITE_SEEN_KEY = "fly-island-community-invite-seen";
 
-export type UpdateChannel = "stable" | "beta";
+/** Told within the window that opened the group; other windows get a storage event. */
+export const COMMUNITY_INVITE_SEEN_EVENT = "fly-island-community-invite-seen";
 
-export const CHANNEL_KEY = "focusd-island-update-channel";
-
-/** A pre-release version such as 0.3.1-beta.1. */
-export function isPrerelease(version: string) {
-  return /^\d+\.\d+\.\d+-/.test(version);
+export function loadCommunityInviteSeen(): boolean {
+  return readString(COMMUNITY_INVITE_SEEN_KEY) === "true";
 }
 
-/**
- * The channel the user picked. Without a choice, a pre-release build stays on
- * the beta channel (someone installed it on purpose) and every other build is
- * on stable, so nobody gets a beta without asking for one.
- */
-export function normalizeUpdateChannel(stored: unknown, version: string): UpdateChannel {
-  if (stored === "stable" || stored === "beta") return stored;
-  return isPrerelease(version) ? "beta" : "stable";
+export function saveCommunityInviteSeen() {
+  if (writeString(COMMUNITY_INVITE_SEEN_KEY, "true")) window.dispatchEvent(new Event(COMMUNITY_INVITE_SEEN_EVENT));
 }
 
-export function loadUpdateChannel(version: string): UpdateChannel {
-  return normalizeUpdateChannel(readString(CHANNEL_KEY), version);
+// Whether the island checks, downloads and installs updates by itself; on unless turned off.
+export const AUTO_UPDATE_KEY = "fly-island-auto-update";
+
+export function loadAutoUpdate(): boolean {
+  return readString(AUTO_UPDATE_KEY) !== "false";
 }
 
-export function saveUpdateChannel(channel: UpdateChannel) {
-  writeString(CHANNEL_KEY, channel);
+export function saveAutoUpdate(enabled: boolean) {
+  return writeString(AUTO_UPDATE_KEY, enabled ? "true" : "false");
 }
+

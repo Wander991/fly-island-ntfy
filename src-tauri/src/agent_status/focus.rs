@@ -4,8 +4,9 @@
 //! docs/agent-status-hooks.md, "Switching to a Session's Window". Every attempt is written to
 //! agent-focus.log (focus_log.rs).
 
-use std::path::Path;
+use std::{os::windows::process::CommandExt, path::Path, process::Command};
 
+use super::antigravity;
 use super::codex_process;
 use super::conversation_link;
 use super::editor_terminal::{self, EditorTerminal};
@@ -18,6 +19,7 @@ use super::wezterm::{self, WEZTERM_APP};
 use super::window_focus::{self, app_name, SessionHints};
 use crate::system::windows_home_dir;
 use crate::win32;
+use windows::Win32::System::Threading::CREATE_NEW_CONSOLE;
 
 /// Windows Terminal's executable name; its tabs are switched through UI Automation.
 const WINDOWS_TERMINAL_APP: &str = "windowsterminal";
@@ -166,6 +168,18 @@ pub(super) fn focus_session(
     title: Option<&str>,
     session_id: Option<&str>,
 ) -> bool {
+    if provider == "dsh" {
+        return super::dsh_sessions::focus_desktop(session_id);
+    }
+    if provider == "workbuddy" {
+        return super::workbuddy_sessions::focus_desktop(session_id);
+    }
+    if provider == "cursor" {
+        return super::cursor_sessions::focus(cwd);
+    }
+    if provider == antigravity::DESKTOP_APP {
+        return focus_antigravity(cwd, session_id);
+    }
     let is_codex = provider == "codex";
     let session_id = session_id.filter(|id| !id.is_empty());
     let mut log = Attempt::new(provider, session_id);
@@ -175,6 +189,15 @@ pub(super) fn focus_session(
         log.note("record=yes");
     }
     let chain = process_chain(is_codex, session_id, cwd, record.as_ref(), seen.as_ref(), &mut log);
+    // CodeBuddy's CLI registers the process of each open conversation; follow it to its terminal.
+    let chain = if chain.is_empty() && provider == "codebuddy" {
+        session_id
+            .zip(windows_home_dir().ok())
+            .map(|(id, home)| super::codebuddy_sessions::live_process_chain(&home, id))
+            .unwrap_or_default()
+    } else {
+        chain
+    };
     let lookup = Lookup { app_dir, record: record.as_ref(), is_codex, session_id, cwd, title };
     let handle = orca_handle(&lookup, &chain, seen.as_ref(), &mut log);
 
@@ -201,6 +224,11 @@ pub(super) fn focus_session(
         log.note("wezterm-tab=selected");
     }
     let Some(focused) = focused else {
+        let opened = open_codex_fallback(is_codex, session_id, &mut log);
+        if opened {
+            log.finish(app_dir, "conversation fallback sent");
+            return true;
+        }
         log.finish(app_dir, "not found");
         return false;
     };
@@ -224,10 +252,17 @@ pub(super) fn focus_session(
         .zip(windows_home_dir().ok())
         .and_then(|(id, home_dir)| conversation_link::conversation_link(&home_dir, &focused.app, provider, id));
     let mut in_extension = false;
+    let mut conversation_sent = false;
     if let Some(link) = link {
         let opened = tauri_plugin_opener::open_url(&link, None::<&str>).is_ok();
+        conversation_sent = opened;
         in_extension = opened && conversation_link::is_extension_link(&link);
         log.note(if opened { "conversation=sent" } else { "conversation=failed" });
+    }
+    if !conversation_sent {
+        // A desktop app-server can share the folder of a CLI, and an extension can have no
+        // matching editor title. Keep every old path first, then let its own URI select it.
+        in_extension = open_codex_fallback(is_codex, session_id, &mut log);
     }
     // The link goes to the editor window used last, so only once the session's window is in front.
     // A session in an editor extension has no terminal to show.
@@ -242,6 +277,36 @@ pub(super) fn focus_session(
     }
     log.finish(app_dir, if focused.in_front { "focused" } else { "found, flashed (Windows kept it behind)" });
     true
+}
+
+fn open_codex_fallback(is_codex: bool, session_id: Option<&str>, log: &mut Attempt) -> bool {
+    if !is_codex { return false; }
+    let link = session_id.zip(windows_home_dir().ok())
+        .and_then(|(id, home)| conversation_link::codex_fallback_link(&home, id));
+    let Some(link) = link else { return false };
+    // No handler is a normal compatibility case; do not show Windows' app-chooser/error UI.
+    let mut opened = win32::shell_open::open_url_without_ui(&link);
+    log.note(if opened { "conversation-fallback=sent" } else { "conversation-fallback=no-handler" });
+    if !opened && link.starts_with("codex://") {
+        opened = codex_process::open_desktop_link(&link);
+        log.note(if opened { "conversation-executable=sent" } else { "conversation-executable=unavailable" });
+    }
+    opened
+}
+
+fn focus_antigravity(cwd: Option<&str>, session_id: Option<&str>) -> bool {
+    let home = windows_home_dir().ok();
+    let cli = session_id.zip(home.as_deref()).filter(|(id, home)| antigravity::cli_session(home, id));
+    if let Some((id, home)) = cli {
+        let Some(exe) = antigravity::cli_executable(home) else { return false };
+        let mut command = Command::new(exe);
+        if let Some(cwd) = cwd.map(Path::new).filter(|path| path.is_dir()) {
+            command.current_dir(cwd);
+        }
+        return command.arg(format!("--conversation={id}")).creation_flags(CREATE_NEW_CONSOLE.0).spawn().is_ok();
+    }
+    // A closed Antigravity is not started by a click on an old row.
+    window_focus::focus_session_window(&SessionHints::default(), &[], Some(antigravity::DESKTOP_APP)).is_some()
 }
 
 /// A session asked about by `sessions_in_front`.
@@ -259,13 +324,45 @@ pub struct SessionRef {
 pub(super) fn sessions_in_front(app_dir: Option<&Path>, sessions: &[SessionRef]) -> Vec<String> {
     let front = win32::process::window_process_id(win32::window::foreground_window());
     let front_app = win32::process::image_path(front).map(|path| app_name(&path));
-    if front == 0 || front_app.is_none_or(|app| window_focus::NOT_SESSION_HOSTS.contains(&app.as_str())) {
+    if front == 0 || front_app.as_deref().is_none_or(|app| window_focus::NOT_SESSION_HOSTS.contains(&app)) {
         return Vec::new();
     }
+    let workbuddy_in_front = front_app.as_deref() == Some(super::workbuddy_sessions::DESKTOP_APP);
+    let newest_workbuddy = std::cell::OnceCell::new();
+    let cursor_in_front = front_app.as_deref() == Some(super::cursor_sessions::DESKTOP_APP);
+    let newest_cursor = std::cell::OnceCell::new();
+    let antigravity_in_front = front_app.as_deref() == Some(antigravity::DESKTOP_APP);
+    let newest_antigravity = std::cell::OnceCell::new();
     sessions
         .iter()
         .filter(|session| {
             let id = session.session_id.as_str();
+            // WorkBuddy does not say which conversation its window shows: with it in front, the
+            // conversation written last counts as the one looked at.
+            if session.provider == "workbuddy" {
+                return workbuddy_in_front
+                    && newest_workbuddy
+                        .get_or_init(|| windows_home_dir().ok().and_then(|home| super::workbuddy_sessions::newest_session_id(&home)))
+                        .as_deref()
+                        == Some(id);
+            }
+            if session.provider == "cursor" {
+                return cursor_in_front && newest_cursor.get_or_init(super::cursor_sessions::newest_session_id).as_deref() == Some(id);
+            }
+            // Antigravity shows one conversation per window and does not say which: as with WorkBuddy,
+            // the one written last counts as the one looked at.
+            if session.provider == antigravity::DESKTOP_APP {
+                return antigravity_in_front
+                    && newest_antigravity
+                        .get_or_init(|| windows_home_dir().ok().and_then(|home| antigravity::newest_session_id(&home)))
+                        .as_deref()
+                        == Some(id);
+            }
+            if session.provider == "dsh" {
+                let is_desktop = win32::process::image_path(front)
+                    .is_some_and(|exe| super::dsh_sessions::DESKTOP_APPS.contains(&app_name(&exe).as_str()));
+                return is_desktop && windows_home_dir().is_ok_and(|home| super::dsh_sessions::session_in_front(&home, id));
+            }
             // Only to satisfy process_chain; never written to agent-focus.log.
             let mut log = Attempt::new(&session.provider, Some(id));
             let seen = session_memory::get(app_dir, id);

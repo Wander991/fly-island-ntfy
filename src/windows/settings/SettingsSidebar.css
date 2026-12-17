@@ -1,10 +1,12 @@
 /* Darker than the pages, with a clear edge, so the list reads as its own column. */
 .settings-sidebar {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  /* minmax(0, …) columns: a long English label must shrink to an ellipsis, not widen the column. */
+  grid-template-columns: minmax(0, 1fr);
   min-height: 0;
   padding: 12px var(--space-md) var(--space-md);
-  background: #111317;
+  background: var(--color-window-sidebar);
   border-right: 1px solid var(--color-white-a08);
 }
 
@@ -12,8 +14,10 @@
   /* Positioned so the island can measure its content (useSettingsContentHeight). */
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   scrollbar-color: rgba(116, 214, 255, 0.38) transparent;
   scrollbar-width: thin;
@@ -26,29 +30,36 @@
 
 .settings-sidebar ul {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
+.settings-sidebar__group,
+.settings-sidebar li {
+  min-width: 0;
+}
+
 
 .settings-sidebar__item {
   position: relative;
   width: 100%;
+  min-width: 0;
   min-height: 30px;
   display: flex;
   align-items: center;
   gap: 9px;
   padding: 0 10px;
-  color: rgba(255, 255, 255, 0.72);
+  color: rgba(var(--overlay-rgb), 0.72);
   background: transparent;
   border: 0;
   border-radius: var(--corner-md);
   corner-shape: var(--corner-shape);
   outline: none;
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--island-font-scale, 1));
   font-weight: 400;
   text-align: left;
   cursor: pointer;
@@ -70,15 +81,43 @@
   opacity: 0.8;
 }
 
+/* The page's colour tile: full strength, not dimmed like the old line icons. */
+.settings-sidebar__item > .settings-category-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+/* Keep the 16px line icon (14px in the island) centred in the same 18px/16px slot as the colour tile. */
+.settings-sidebar--legacy .settings-sidebar__item > svg:not(.settings-sidebar__external) {
+  margin-inline: 1px;
+}
+
+.settings-sidebar--legacy .settings-sidebar__item:hover > svg:not(.settings-sidebar__external) {
+  opacity: 1;
+}
+
+.settings-sidebar__item--link { text-decoration: none; }
+
+/* Something new on the page (the community group on About), until it has been opened. */
+.settings-sidebar__item > .settings-sidebar__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-circle);
+  background: var(--color-badge);
+}
+.settings-sidebar__item > .settings-sidebar__external { opacity: 0.5; }
+
 .settings-sidebar__item:hover {
-  color: var(--color-white);
+  color: var(--color-fg-strong);
   background: var(--color-white-a06);
 }
 
 /* The open page: tinted with the accent, with a bar on its left edge. */
 .settings-sidebar__item--active,
 .settings-sidebar__item--active:hover {
-  color: var(--color-white);
+  color: var(--color-fg-strong);
   background: rgba(116, 214, 255, 0.14);
   font-weight: 600;
 }
@@ -106,13 +145,6 @@
 .settings-sidebar__item--active > svg {
   color: var(--color-accent);
   opacity: 1;
-}
-
-/* About stays at the bottom, below a rule, whatever the window's height. */
-.settings-sidebar__footer {
-  margin-top: var(--space-md);
-  padding-top: var(--space-md);
-  border-top: 1px solid var(--color-white-a08);
 }
 
 .settings-sidebar__item:focus-visible {

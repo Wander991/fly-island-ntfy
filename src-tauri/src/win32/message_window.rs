@@ -10,7 +10,8 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-            PeekMessageW, PostMessageW, RegisterClassW, TranslateMessage, UnregisterClassW,
+            PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, TranslateMessage,
+            UnregisterClassW,
             HWND_MESSAGE, MSG, PM_REMOVE, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
             WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
         },
@@ -63,7 +64,7 @@ pub(crate) fn register_class<H: WindowMessages>(instance: HINSTANCE, name: &str)
     // the call; RegisterClassW copies the name. `window_proc::<H>` matches
     // WNDPROC and lives for the whole program.
     if unsafe { RegisterClassW(&class) } == 0 {
-        return Err(Error::from_win32());
+        return Err(Error::from_thread());
     }
     Ok(())
 }
@@ -144,8 +145,28 @@ pub(crate) fn unregister_class(instance: HINSTANCE, name: &str) -> Result<()> {
 
 /// Posts `message` with zero parameters to `window`'s queue without waiting.
 pub(crate) fn post_message(window: HWND, message: u32) -> Result<()> {
-    // SAFETY: both parameters are zero, so the receiver is never handed a pointer.
-    unsafe { PostMessageW(Some(window), message, WPARAM(0), LPARAM(0)) }
+    post_message_with_wparam(window, message, 0)
+}
+
+/// Posts a private window message carrying a value, not an address.
+pub(crate) fn post_message_with_wparam(window: HWND, message: u32, value: usize) -> Result<()> {
+    // SAFETY: callers supply a message whose parameters are plain values.
+    unsafe { PostMessageW(Some(window), message, WPARAM(value), LPARAM(0)) }
+}
+
+/// Ends the message loop of the thread that owns `window`: the window is
+/// destroyed and `WM_QUIT` is posted, so a loop that is already dispatching
+/// stops instead of waiting for a message that will never come.
+pub(crate) fn close_and_quit(window: HWND) {
+    let _ = destroy_window(window);
+    post_quit();
+}
+
+/// Ends this thread's message loop at the next iteration, from any thread.
+pub(crate) fn post_quit() {
+    // SAFETY: PostQuitMessage takes no pointers and only marks the calling
+    // thread's queue; calling it from another thread is harmless.
+    unsafe { PostQuitMessage(0) };
 }
 
 /// Dispatches this thread's messages until `WM_QUIT`. Like the plain
@@ -197,7 +218,7 @@ mod tests {
     #[test]
     fn posted_messages_reach_the_handler_until_quit() {
         std::thread::spawn(|| {
-            let class = "FocuSDMessageWindowTest";
+            let class = "Fly IslandMessageWindowTest";
             let instance = module_instance().unwrap();
             register_class::<Counter>(instance, class).unwrap();
             let window = create_message_only_window(instance, class, "").unwrap();
@@ -222,7 +243,7 @@ mod tests {
     #[test]
     fn tool_popups_can_be_created_drained_destroyed_and_unregistered() {
         std::thread::spawn(|| {
-            let class = "FocuSDToolPopupTest";
+            let class = "Fly IslandToolPopupTest";
             let instance = module_instance().unwrap();
             register_class::<Silent>(instance, class).unwrap();
             let window = create_tool_popup_window(instance, class, "").unwrap();

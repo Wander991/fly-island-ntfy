@@ -3,7 +3,7 @@ import { SettingsRow } from "../../components/settings/SettingsRow";
 import { SettingsSelect } from "../../components/settings/SettingsSelect";
 import { SettingsToggleRow } from "../../components/settings/SettingsToggleRow";
 import { PAGE_DOTS, SYSTEM_REFRESH_SECONDS } from "../../features/appearance/settingsLimits";
-import type { IslandSettings, PageDot } from "../../features/appearance/types";
+import type { IslandSettings, BuiltinPageDot } from "../../features/appearance/types";
 import { SYSTEM_TOOLS } from "../../features/system-status/tools";
 import { useTranslation } from "../../i18n";
 import { ModuleSwitchSection } from "./ModuleSwitchSection";
@@ -47,7 +47,7 @@ export function SystemStatusSettingsPage({
               value={settings.defaultPage}
               options={pageOptions}
               ariaLabel="默认第一页"
-              onChange={(value) => onSettingsChange({ ...settings, defaultPage: value as PageDot })}
+              onChange={(value) => onSettingsChange({ ...settings, defaultPage: value as BuiltinPageDot })}
             />
           }
         />

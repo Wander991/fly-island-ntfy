@@ -2,7 +2,9 @@ import { useTranslation } from "../../../i18n";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { nextQQPreview, type QQPreviewTiming } from "../qqNotificationTiming";
-import { clearQQNotifications, getQQNotificationState, launchQQ, listenQQNotificationsChanged, openQQNotificationSettings, requestQQNotificationAccess, setQQNotificationsEnabled, type QQNotificationSnapshot } from "./api";
+import type { MessageArrivalListener } from "../messagePreview";
+import { clearQQNotifications, dismissQQContact, getQQNotificationState, launchQQ, listenQQNotificationsChanged, openQQNotificationSettings, requestQQNotificationAccess, setQQNotificationsEnabled, type QQNotificationSnapshot } from "./api";
+import { isCaptureBlocked } from "../../notification-capture/captureSound";
 import { hasRequestedQQNotificationAccess, isQQNotificationsEnabled, markQQNotificationAccessRequested, saveQQNotificationsEnabled } from "./storage";
 
 const EMPTY_SNAPSHOT: QQNotificationSnapshot = {
@@ -13,16 +15,22 @@ const EMPTY_SNAPSHOT: QQNotificationSnapshot = {
   error: null,
 };
 
-export function useQQNotifications(canPreview: boolean) {
+export function useQQNotifications(canPreview: boolean, previewSeconds = 5, onArrival?: MessageArrivalListener) {
   const t = useTranslation();
   const [snapshot, setSnapshot] = useState(EMPTY_SNAPSHOT);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(isTauri);
   const [previewWindow, setPreviewWindow] = useState<{ id: string; expiresAt: number; receivedAt: number } | null>(null);
   const canPreviewRef = useRef(canPreview);
+  const previewSecondsRef = useRef(previewSeconds);
   const revisionRef = useRef(-1);
   const timingRef = useRef<QQPreviewTiming | null>(null);
   const actionPending = useRef(false);
+
+  useLayoutEffect(() => {
+    previewSecondsRef.current = previewSeconds;
+    timingRef.current = null;
+  }, [previewSeconds]);
 
   useLayoutEffect(() => {
     canPreviewRef.current = canPreview;
@@ -46,16 +54,27 @@ export function useQQNotifications(canPreview: boolean) {
     void (async () => {
       unlisten = await listenQQNotificationsChanged(({ payload }) => {
         if (cancelled || !acceptSnapshot(payload.snapshot)) return;
-        if (!payload.snapshot.enabled || !payload.windowVisible || !canPreviewRef.current) {
+        const eligible = payload.snapshot.enabled && payload.windowVisible;
+        const previewAllowed = canPreviewRef.current;
+        if (!eligible || !previewAllowed) {
           setPreviewWindow(null);
           timingRef.current = null;
-          return;
         }
+        if (!eligible || (!previewAllowed && !onArrival)) return;
         if (payload.newestId) {
-          const receivedAt = Date.now();
-          const { timing, expiresAt } = nextQQPreview(timingRef.current, receivedAt);
-          timingRef.current = timing;
-          setPreviewWindow(expiresAt === null ? null : { id: payload.newestId, expiresAt, receivedAt });
+          const newestId = payload.newestId;
+          const revision = payload.snapshot.revision;
+          const item = payload.snapshot.items.find((i) => i.id === payload.newestId);
+          void isCaptureBlocked("QQ", item?.title ?? "", item?.body ?? "").then((blocked) => {
+            if (cancelled || revisionRef.current !== revision) return;
+            if (blocked) { setPreviewWindow(null); return; }
+            const receivedAt = Date.now();
+            if (item) onArrival?.(receivedAt);
+            if (!previewAllowed || !canPreviewRef.current) return;
+            const { timing, expiresAt } = nextQQPreview(timingRef.current, receivedAt, previewSecondsRef.current);
+            timingRef.current = timing;
+            setPreviewWindow(expiresAt === null ? null : { id: newestId, expiresAt, receivedAt });
+          });
         }
       });
       if (cancelled) { unlisten(); return; }
@@ -74,7 +93,7 @@ export function useQQNotifications(canPreview: boolean) {
       if (!cancelled) setBusy(false);
     });
     return () => { cancelled = true; unlisten?.(); };
-  }, [acceptSnapshot]);
+  }, [acceptSnapshot, onArrival]);
 
   useEffect(() => {
     if (!previewWindow) return;
@@ -133,10 +152,13 @@ export function useQQNotifications(canPreview: boolean) {
     setPreviewWindow(null);
   }), [acceptSnapshot, run]);
 
-  const openQQ = useCallback(() => run(async () => {
+  /** Opening from one contact's message reads that contact's messages; the others stay. */
+  const openQQ = useCallback((contact?: string) => run(async () => {
     await launchQQ();
     setPreviewWindow(null);
-  }), [run]);
+    // QQ is already open; a list that failed to update is not worth an error.
+    if (contact !== undefined) await dismissQQContact(contact).then(acceptSnapshot).catch(() => undefined);
+  }), [acceptSnapshot, run]);
 
   return {
     snapshot, busy, actionError, setEnabled, requestAccess, openSettings, refresh, clear, openQQ,

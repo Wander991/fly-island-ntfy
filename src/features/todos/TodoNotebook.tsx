@@ -1,10 +1,14 @@
+import { useMemo, useState } from "react";
 import { useTranslation } from "../../i18n";
-import { ArchiveBrowser } from "./ArchiveBrowser";
+import { collectCalendarNotes, collectCalendarTodos, collectNoteHistory } from "./calendar";
+import { DailyNoteHistory } from "./DailyNoteHistory";
+import { TodoCalendar } from "./TodoCalendar";
 import { ScheduledTodoList } from "./ScheduledTodoList";
-import { TodoNotebookSpine } from "./TodoNotebookSpine";
 import { TodoNotebookTasks } from "./TodoNotebookTasks";
 import { TodoNotebookTopline } from "./TodoNotebookTopline";
-import type { ArchiveLayout, SaveState, ScheduledTodo, TodoArchive, TodoItem, TodoPageMode } from "./types";
+import type { ScheduledTodo, TodoArchive, TodoItem, TodoPageMode } from "./types";
+import type { TodoDuration, TodoDurations, TodoTimer } from "./timer";
+import { withoutUpdateTodo } from "./updateTodo";
 import "./TodoNotebook.css";
 
 export function TodoNotebook({
@@ -12,12 +16,19 @@ export function TodoNotebook({
   dailyNote,
   draft,
   activeTodoId,
+  activeTodoIds,
+  timer,
+  timers,
+  durations,
+  onDurationChange,
+  todoTimerEnabled = false,
+  timerReminder = false,
+  scheduledReminders = false,
+  reminderTitles = [],
+  onListHeightChange,
   currentDate,
   pageMode,
   archives,
-  archiveLayout,
-  selectedArchive,
-  saveState,
   enableTodoReorder,
   scrollStartRows,
   draftDate,
@@ -26,30 +37,38 @@ export function TodoNotebook({
   onDraftDateChange,
   onAddTodo,
   onShowUpcoming,
+  onShowCalendar,
+  onAddTodoForDay,
   onDeleteScheduledTodo,
   onToggleTodo,
   onUpdateTodo,
   onStartTodo,
   onDeleteTodo,
   onReorderTodo,
-  onSaveToday,
-  onShowArchive,
   onShowDaily,
+  onShowNoteHistory,
   onShowToday,
   onDailyNoteChange,
-  onArchiveLayoutChange,
-  onSelectArchive,
+  onUpdateArchivedNote,
 }: {
   todos: TodoItem[];
   dailyNote: string;
   draft: string;
   activeTodoId: string | null;
+  activeTodoIds?: string[];
+  timer?: TodoTimer | null;
+  timers?: TodoTimer[];
+  durations?: TodoDurations;
+  onDurationChange?: (id: string, minutes: number) => void;
+  todoTimerEnabled?: boolean;
+  /** The setter also asks how long before the end to remind (todoTimerReminder). */
+  timerReminder?: boolean;
+  scheduledReminders?: boolean;
+  reminderTitles?: string[];
+  onListHeightChange?: (height: number) => void;
   currentDate: string;
   pageMode: TodoPageMode;
   archives: TodoArchive[];
-  archiveLayout: ArchiveLayout;
-  selectedArchive: TodoArchive | null;
-  saveState: SaveState;
   enableTodoReorder: boolean;
   /** Rows shown before the list scrolls; the island grows to fit this many. */
   scrollStartRows: number;
@@ -58,78 +77,80 @@ export function TodoNotebook({
   scheduledTodos: ScheduledTodo[];
   onDraftChange: (value: string) => void;
   onDraftDateChange: (date: string | null) => void;
-  onAddTodo: () => void;
+  onAddTodo: (time?: string) => void;
   onShowUpcoming: () => void;
+  onShowCalendar: () => void;
+  /** Adds to today's list, or schedules for a later day. */
+  onAddTodoForDay: (title: string, date: string, time?: string) => void;
   onDeleteScheduledTodo: (id: string) => void;
   onToggleTodo: (id: string) => void;
   onUpdateTodo: (id: string, title: string) => void;
-  onStartTodo: (id: string) => void;
+  onStartTodo: (id: string, duration?: TodoDuration, remindMinutes?: number) => void;
   onDeleteTodo: (id: string) => void;
-  onReorderTodo: (sourceId: string, targetId: string) => void;
-  onSaveToday: () => void;
-  onShowArchive: () => void;
+  onReorderTodo: (sourceId: string, index: number) => void;
   onShowDaily: () => void;
+  onShowNoteHistory?: () => void;
   onShowToday: () => void;
   onDailyNoteChange: (value: string) => void;
-  onArchiveLayoutChange: (layout: ArchiveLayout) => void;
-  onSelectArchive: (date: string) => void;
+  onUpdateArchivedNote?: (date: string, value: string) => void;
 }) {
   const t = useTranslation();
-  const displayedTodos =
-    pageMode === "review" ? selectedArchive?.todos ?? [] : todos;
-  const isTodayMode = pageMode === "today";
-  const isDailyMode = pageMode === "daily";
-  const isArchiveMode = pageMode === "archive";
-  const isReviewMode = pageMode === "review";
-  const isUpcomingMode = pageMode === "upcoming";
-  const openCount = displayedTodos.filter((todo) => !todo.completed).length;
-  const showTasks = !isDailyMode && !isArchiveMode && !isUpcomingMode;
-  const notebookClassName = [
-    "todo-notebook",
-    isDailyMode ? "todo-notebook--daily" : "",
-    isArchiveMode ? "todo-notebook--archive" : "",
-    isReviewMode ? "todo-notebook--review" : "",
-    isUpcomingMode ? "todo-notebook--upcoming" : "",
-    isArchiveMode ? `todo-notebook--archive-${archiveLayout}` : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const [editingNoteDate, setEditingNoteDate] = useState<string | null>(null);
+  const noteHistoryOpen = pageMode === "noteHistory";
+  const noteHistory = useMemo(
+    () => pageMode === "daily" || noteHistoryOpen ? collectNoteHistory(archives, currentDate, noteHistoryOpen ? editingNoteDate : null) : [],
+    [archives, currentDate, editingNoteDate, noteHistoryOpen, pageMode],
+  );
+  const calendarTodos = useMemo(
+    () => pageMode === "calendar" ? collectCalendarTodos({ archives, todos, currentDate, scheduledTodos }) : null,
+    [archives, currentDate, pageMode, scheduledTodos, todos],
+  );
+  const calendarNotes = useMemo(
+    () => pageMode === "calendar" ? collectCalendarNotes({ archives, dailyNote, currentDate }) : undefined,
+    [archives, currentDate, dailyNote, pageMode],
+  );
+  const tasks = withoutUpdateTodo(todos);
+  const completed = tasks.filter((todo) => todo.completed).length;
 
   return (
-    <section className={notebookClassName} aria-label={t.notebook.sectionLabel}>
-      <TodoNotebookSpine
-        pageMode={pageMode}
-        saveState={saveState}
-        onShowToday={onShowToday}
-        onSaveToday={onSaveToday}
-        onShowArchive={onShowArchive}
-      />
-
+    <section className={`todo-notebook todo-notebook--${pageMode}`} aria-label={t.notebook.sectionLabel}>
       <TodoNotebookTopline
-        isDailyMode={isDailyMode}
-        isTodayMode={isTodayMode}
-        isArchiveMode={isArchiveMode}
-        isReviewMode={isReviewMode}
-        isUpcomingMode={isUpcomingMode}
-        selectedArchive={selectedArchive}
+        pageMode={pageMode}
         scheduledCount={scheduledTodos.length}
-        archiveLayout={archiveLayout}
-        openCount={openCount}
+        completed={completed}
+        total={tasks.length}
+        noteHistoryCount={noteHistory.length}
+        showingNoteHistory={noteHistoryOpen}
+        onToggleNoteHistory={onShowNoteHistory ? () => {
+          setEditingNoteDate(null);
+          if (noteHistoryOpen) onShowDaily();
+          else onShowNoteHistory();
+        } : undefined}
+        onSelectView={(view) => {
+          setEditingNoteDate(null);
+          ({ today: onShowToday, daily: onShowDaily, calendar: onShowCalendar })[view]();
+        }}
         onShowToday={onShowToday}
         onShowUpcoming={onShowUpcoming}
-        onShowDaily={onShowDaily}
-        onArchiveLayoutChange={onArchiveLayoutChange}
       />
 
-      {showTasks && (
+      {pageMode === "today" && (
         <TodoNotebookTasks
-          displayedTodos={displayedTodos}
-          isTodayMode={isTodayMode}
-          isReviewMode={isReviewMode}
+          displayedTodos={todos}
           draft={draft}
           draftDate={draftDate}
           currentDate={currentDate}
           activeTodoId={activeTodoId}
+          activeTodoIds={activeTodoIds}
+          timer={timer}
+          timers={timers}
+          durations={durations}
+          onDurationChange={onDurationChange}
+          todoTimerEnabled={todoTimerEnabled}
+          timerReminder={timerReminder}
+          scheduledReminders={scheduledReminders}
+          reminderTitles={reminderTitles}
+          onListHeightChange={onListHeightChange}
           enableTodoReorder={enableTodoReorder}
           scrollStartRows={scrollStartRows}
           onDraftChange={onDraftChange}
@@ -143,13 +164,7 @@ export function TodoNotebook({
         />
       )}
 
-      {isArchiveMode ? (
-        <ArchiveBrowser
-          archives={archives}
-          layout={archiveLayout}
-          onSelectArchive={onSelectArchive}
-        />
-      ) : isDailyMode ? (
+      {pageMode === "daily" ? (
         <textarea
           className="daily-note"
           value={dailyNote}
@@ -158,8 +173,25 @@ export function TodoNotebook({
           spellCheck={false}
           onChange={(event) => onDailyNoteChange(event.currentTarget.value)}
         />
-      ) : isUpcomingMode ? (
-        <ScheduledTodoList todos={scheduledTodos} onDelete={onDeleteScheduledTodo} />
+      ) : noteHistoryOpen ? (
+        <DailyNoteHistory
+          entries={noteHistory}
+          today={currentDate}
+          editingDate={editingNoteDate}
+          onEditingDateChange={setEditingNoteDate}
+          onUpdateNote={onUpdateArchivedNote}
+        />
+      ) : pageMode === "upcoming" ? (
+        <ScheduledTodoList todos={scheduledTodos} onDelete={onDeleteScheduledTodo} showReminders={scheduledReminders} />
+      ) : calendarTodos ? (
+        <TodoCalendar
+          today={currentDate}
+          dayTodos={calendarTodos}
+          dayNotes={calendarNotes}
+          scheduledReminders={scheduledReminders}
+          onAddTodoForDay={onAddTodoForDay}
+          onDeleteScheduled={onDeleteScheduledTodo}
+        />
       ) : null}
     </section>
   );

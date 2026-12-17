@@ -1,11 +1,11 @@
-import type { CSSProperties } from "react";
 import claudeCodeIcon from "../../assets/brands/claude-code.png";
 import { useTranslation } from "../../i18n";
-import { inkOn } from "../../utils/color";
+import type { BarPageState } from "./barPages";
+import { pageBarLayout } from "./barLayout";
 import { AgentPagePreview } from "./AgentPagePreview";
-import { cornerShapeCss } from "./cornerShape";
-import { getEffectiveAppearanceMode, hexToRgba } from "./settings";
 import type { IslandSettings } from "./types";
+import { islandPreviewStyle } from "./islandPreviewStyle";
+import { useResolvedScheme } from "./useDocumentTheme";
 import "./IslandPreview.css";
 
 /**
@@ -15,32 +15,15 @@ import "./IslandPreview.css";
  * page (AgentPagePreview). A drawing with sample content, not the island itself; the variables
  * mirror windows/island/stageStyle.ts, which features cannot import.
  */
-export function IslandPreview({ settings }: { settings: IslandSettings }) {
+export function IslandPreview({ settings, barState }: { settings: IslandSettings; barState: BarPageState }) {
   const text = useTranslation().settings.appearance.preview;
-  const glass = getEffectiveAppearanceMode(settings.appearanceMode) === "liquidGlass";
-  const style = {
-    "--preview-fill": hexToRgba(settings.islandBackgroundColor, settings.opacity / 100),
-    "--preview-glass": settings.glassIntensity / 100,
-    "--preview-radius": `${settings.islandCornerRadius}px`,
-    "--preview-radius-px": settings.islandCornerRadius,
-    "--preview-corner-shape": cornerShapeCss(settings.islandCornerShape),
-    "--preview-pulse": settings.pulseColor,
-    "--preview-pulse-glow": hexToRgba(settings.pulseColor, 0.72),
-    "--preview-pulse-brightness": `${settings.pulseBrightness}%`,
-    "--preview-text": settings.taskTextColor,
-    "--preview-ink": inkOn(settings.islandBackgroundColor),
-    "--preview-collapsed-scale": settings.collapsedScale,
-    "--preview-expanded-scale": settings.expandedScale,
-  } as CSSProperties;
-  const islandClass = [
-    "island-preview__island",
-    glass && "island-preview__island--glass",
-    settings.marginY > 0 && "island-preview__island--detached",
-  ].filter(Boolean).join(" ");
+  const pageBar = pageBarLayout(settings, barState);
+  const { style, islandClass, tone } = islandPreviewStyle(settings, useResolvedScheme(settings.colorScheme));
 
   return (
     <figure
       className={`island-preview island-preview--font-${settings.fontFamily}`}
+      data-tone={tone}
       style={style}
       aria-label={text.label}
     >
@@ -55,7 +38,7 @@ export function IslandPreview({ settings }: { settings: IslandSettings }) {
       </div>
       <div className="island-preview__desktop">
         <div className={`${islandClass} island-preview__island--expanded`}>
-          <AgentPagePreview />
+          <AgentPagePreview pageOrder={pageBar.bar} showDrawer={pageBar.hasDrawer} plugins={barState.registry?.plugins ?? []} pageButtonStyle={settings.pageButtonStyle} />
         </div>
         <figcaption className="island-preview__caption">{text.expanded}</figcaption>
       </div>

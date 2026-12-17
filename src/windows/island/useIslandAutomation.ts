@@ -1,4 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { nextTodoRotationIndex } from "../../features/todos/todoRotation";
+import { logDiagnostic } from "../../features/diagnostics/api";
+import { browserTuckDecision, type BrowserTuckState } from "./browserTuck";
 
 export function useTodoRotation(
   todoIds: string[],
@@ -21,8 +24,7 @@ export function useTodoRotation(
   useEffect(() => {
     if (!enabled || paused || todoIds.length < 2) return;
     const timer = window.setTimeout(() => {
-      const index = displayedId ? todoIds.indexOf(displayedId) : -1;
-      setRotatingId(todoIds[(index + 1) % todoIds.length]);
+      setRotatingId(todoIds[nextTodoRotationIndex(todoIds, displayedId)]);
     }, seconds * 1_000);
     return () => window.clearTimeout(timer);
   }, [displayedId, enabled, paused, seconds, todoIds]);
@@ -80,4 +82,37 @@ export function useRevealOnMessage(hasPreview: boolean, isTucked: boolean, onRev
   useEffect(() => {
     if (hasPreview && isTucked) onReveal();
   }, [hasPreview, isTucked, onReveal]);
+}
+
+/** Tucks as soon as a browser reaches the island's monitor, then restores when it leaves. */
+export function useBrowserAutoTuck(
+  state: BrowserTuckState,
+  tuck: () => void,
+  reveal: () => void,
+) {
+  const active = state.enabled && state.browserOnIslandMonitor;
+  const tuckedSinceBrowserCameFront = useRef(false);
+  const decision = browserTuckDecision(state, tuckedSinceBrowserCameFront.current);
+  const lastDecision = useRef<typeof decision>(null);
+  const shouldTuck = decision === "took_over_idle_tuck" || (decision === "tucked" && !state.isTucked);
+
+  useEffect(() => {
+    if (!active) tuckedSinceBrowserCameFront.current = false;
+  }, [active]);
+
+  useEffect(() => {
+    if (decision !== lastDecision.current) {
+      if (decision) logDiagnostic("island", "browser_auto_tuck", { reason: decision });
+      lastDecision.current = decision;
+    }
+  }, [decision]);
+
+  useEffect(() => {
+    if (decision === "stays_visible") tuckedSinceBrowserCameFront.current = true;
+    if (shouldTuck) {
+      tuckedSinceBrowserCameFront.current = true;
+      tuck();
+    }
+    else if (decision === "revealed_browser_left" || decision === "revealed_disabled") reveal();
+  }, [decision, reveal, shouldTuck, tuck]);
 }

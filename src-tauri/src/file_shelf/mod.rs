@@ -2,7 +2,6 @@
 //! so they can be dragged out, copied, opened or shown in Explorer later.
 
 mod availability;
-mod icon;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -10,6 +9,7 @@ mod thumbnail;
 
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -18,12 +18,15 @@ use std::{
     },
     time::{SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+const CHANGED_EVENT: &str = "file-shelf-changed";
 
 use crate::win32;
 use availability::{Availability, Presence};
 use store::*;
-use icon::FileIcons;
+use crate::file_icons::FileIcons;
+pub(crate) use thumbnail::png_data_url;
 use thumbnail::Thumbnails;
 
 
@@ -70,6 +73,7 @@ pub struct FileShelfSnapshot {
 
 struct FileShelfService {
     path: PathBuf,
+    staged_dir: Option<PathBuf>,
     items: Mutex<Vec<FileShelfItem>>,
     options: Mutex<FileShelfOptions>,
     availability: Availability,
@@ -109,11 +113,30 @@ impl FileShelfService {
         };
         let mut items = self.items();
         let next = prune(change(items.clone()), options, current_unix_millis(), presence);
-        if next != *items {
+        let removed_paths = if next != *items {
             save_items(&self.path, &next)?;
+            let kept: HashSet<String> = next.iter().map(|item| path_key(&item.path)).collect();
+            let removed: Vec<String> = items
+                .iter()
+                .filter(|item| !kept.contains(&path_key(&item.path)))
+                .map(|item| item.path.clone())
+                .collect();
             *items = next;
+            removed
+        } else {
+            Vec::new()
+        };
+        let snapshot = snapshot_of(&items, presence);
+        drop(items);
+        if let Some(staged_dir) = &self.staged_dir {
+            for path in removed_paths {
+                crate::screenshot::recording::cache::remove_staged_if_unreferenced_dir(
+                    staged_dir,
+                    Path::new(&path),
+                );
+            }
         }
-        Ok(snapshot_of(&items, presence))
+        Ok(snapshot)
     }
 
     fn path_of(&self, id: &str) -> Result<String, String> {
@@ -176,14 +199,38 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         .map_err(|error| format!("Failed to resolve app data directory: {error}"))?
         .join(FILE_SHELF_FILE_NAME);
     let items = Mutex::new(load_items(&path));
+    let staged_dir = crate::screenshot::recording::cache::staged_root(app).ok();
     let _ = FILE_SHELF.set(FileShelfService {
         path,
+        staged_dir,
         items,
         options: Mutex::new(FileShelfOptions::default()),
         availability: Availability::default(),
         thumbnails: Thumbnails::default(),
         icons: FileIcons::default(),
     });
+    Ok(())
+}
+
+/// Paths currently on the shelf, normalized for case-insensitive Windows comparisons.
+/// Returns `None` if the shelf has not initialized yet so cleanup never deletes live files.
+pub(crate) fn referenced_path_keys() -> Option<HashSet<String>> {
+    FILE_SHELF
+        .get()
+        .map(|service| service.items().iter().map(|item| path_key(&item.path)).collect())
+}
+
+/// Adds paths from another backend module (e.g. copied screen recordings) and tells the island to refresh.
+pub(crate) fn add_paths_and_notify(app: &AppHandle, paths: Vec<String>) -> Result<(), String> {
+    let now = current_unix_millis();
+    let added: Vec<FileShelfItem> = paths.iter().filter_map(|path| describe(path, now)).collect();
+    if added.is_empty() {
+        return Err("The staged file is no longer available.".to_string());
+    }
+    let service = service()?;
+    let max_items = service.options().max_items;
+    service.update(|items| insert_items(items, added, max_items))?;
+    let _ = app.emit(CHANGED_EVENT, ());
     Ok(())
 }
 
@@ -245,6 +292,32 @@ pub async fn add_file_shelf_paths(paths: Vec<String>) -> Result<FileShelfSnapsho
     let service = service()?;
     let max_items = service.options().max_items;
     service.update(|items| insert_items(items, added, max_items))
+}
+
+/// The short note a new user finds on the shelf, so the page is not empty on first launch:
+/// written once by the page, in the user's language, under the app data folder, then shelved
+/// like any dropped file. Only the file name's last part is used, always as a .txt file.
+#[tauri::command]
+pub async fn add_file_shelf_welcome(
+    app: AppHandle,
+    file_name: String,
+    content: String,
+) -> Result<FileShelfSnapshot, String> {
+    let stem = Path::new(file_name.trim())
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .filter(|stem| !stem.trim().is_empty())
+        .unwrap_or_else(|| "welcome".to_string());
+    let folder = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Failed to resolve app data directory: {error}"))?
+        .join("welcome");
+    fs::create_dir_all(&folder).map_err(|error| format!("Failed to create the welcome folder: {error}"))?;
+    let path = folder.join(format!("{stem}.txt"));
+    // A BOM so Notepad on older Windows opens the Chinese text as UTF-8.
+    fs::write(&path, format!("\u{feff}{content}")).map_err(|error| format!("Failed to write the welcome note: {error}"))?;
+    add_file_shelf_paths(vec![path.to_string_lossy().into_owned()]).await
 }
 
 #[tauri::command]
@@ -364,6 +437,7 @@ macro_rules! tauri_commands {
             crate::file_shelf::get_file_shelf,
             crate::file_shelf::set_file_shelf_options,
             crate::file_shelf::add_file_shelf_paths,
+            crate::file_shelf::add_file_shelf_welcome,
             crate::file_shelf::remove_file_shelf_items,
             crate::file_shelf::toggle_file_shelf_pin,
             crate::file_shelf::get_file_shelf_thumbnail,

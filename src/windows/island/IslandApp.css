@@ -1,29 +1,39 @@
 .stage--font-pixel {
-  font-family: "Fusion Pixel", "Microsoft YaHei", sans-serif;
+  --font-ui: "Fusion Pixel", "Microsoft YaHei", sans-serif;
+  --island-font-family: var(--font-ui);
+  --island-text-size: calc(14px * var(--island-font-scale, 1));
+  --island-text-size-display: var(--island-text-size);
+  --island-text-weight: 400;
+  --island-text-weight-secondary: 400;
+  font-family: var(--island-font-family);
   font-synthesis: weight;
   -webkit-font-smoothing: none;
 }
 
-.stage--font-pixel .todo-form input,
-.stage--font-pixel textarea,
-.stage--font-pixel .todo-title,
-.stage--font-pixel .todo-title-input,
-.stage--font-pixel .archive-card__date {
-  font-family: inherit;
-}
-
-.stage--font-pixel .island__brand,
-.stage--font-pixel .island__active-task,
-.stage--font-pixel .island__agent-session,
-.stage--font-pixel .island__todo-count {
-  font-size: 14px;
-  font-weight: 400;
+.stage--font-pixel :is(
+  .island__brand,
+  .island__active-task,
+  .island__agent-session,
+  .island__todo-count,
+  .collapsed-lyric,
+  .collapsed-clock,
+  .collapsed-weather,
+  .collapsed-centered-clock__time,
+  .off-work-countdown__collapsed,
+  .island-message-preview,
+  .agent-quota-alert__text,
+  .device-battery-alert__text
+) {
   -webkit-text-stroke: 0.3px currentColor;
 }
 
 .stage {
-  --island-scale-target: 1;
+  font-family: var(--island-font-family);
+  --island-collapsed-scale-target: 1;
+  --island-expanded-scale-target: 1;
   --collapsed-island-width: 340px;
+  --collapsed-island-height: 38px;
+  font-size: calc(16px * var(--island-font-scale, 1));
   --task-text-color: #ffffff;
   --island-pulse-color: #3ae489;
   --island-pulse-glow-color: rgba(58, 228, 137, 0.72);
@@ -31,7 +41,6 @@
   --island-background-color: #2F2F37;
   --todo-background-color: #f8f4e9;
   --glass-intensity: 0.72;
-  --glass-mask-opacity: 0.53;
   --glass-tint-color: rgba(47, 47, 55, 0.53);
   --glass-collapsed-tint-color: rgba(47, 47, 55, 0.8);
   width: 100vw;
@@ -49,7 +58,7 @@
 }
 
 .island--todo .icon-button:hover {
-  color: var(--color-white);
+  color: var(--color-fg-strong);
   background: var(--color-white-a16);
 }
 
@@ -72,14 +81,9 @@
     transform 140ms ease;
 }
 
-.icon-button.island-reset-button--available {
-  color: #c8efff;
-  background: rgba(116, 214, 255, 0.14);
-}
-
 .icon-button:hover {
-  color: var(--color-white);
-  background: rgba(255, 255, 255, 0.15);
+  color: var(--color-fg-strong);
+  background: rgba(var(--overlay-rgb), 0.15);
 }
 
 .icon-button:active {
@@ -91,39 +95,11 @@
   outline-offset: 3px;
 }
 
-.todo-notebook,
 .editor-panel {
   height: 100%;
   border-radius: var(--island-panel-radius, 10px);
   corner-shape: var(--island-corner-shape, round);
   border: 0;
-}
-
-.island--appearance-liquidGlass .clipboard-panel,
-.island--appearance-liquidGlass .editor-panel {
-  background:
-    radial-gradient(
-      circle at var(--glass-pointer-x) var(--glass-pointer-y),
-      rgba(var(--glass-page-accent), var(--glass-panel-accent-alpha)),
-      transparent 36%
-    ),
-    linear-gradient(145deg, rgba(255, 255, 255, 0.105), rgba(255, 255, 255, 0.025)),
-    rgba(7, 9, 12, 0.34);
-  border: 1px solid rgba(255, 255, 255, 0.105);
-  box-shadow:
-    0 14px 32px rgba(0, 0, 0, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.13),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.2);
-  backdrop-filter: blur(var(--glass-panel-blur)) saturate(1.12);
-  -webkit-backdrop-filter: blur(var(--glass-panel-blur)) saturate(1.12);
-}
-
-.island--appearance-liquidGlass.island--glass-css-fallback .clipboard-panel,
-.island--appearance-liquidGlass.island--glass-css-fallback .editor-panel {
-  background:
-    radial-gradient(circle at 82% 12%, rgba(var(--glass-page-accent), 0.13), transparent 34%),
-    linear-gradient(145deg, rgba(255, 255, 255, 0.105), rgba(255, 255, 255, 0.03)),
-    rgba(9, 11, 15, 0.78);
 }
 
 .save-check-icon {
@@ -174,13 +150,8 @@
     animation: none;
   }
 
-  .island,
-  .island__collapsed,
-  .island__expanded,
-  .island--expanded .island__expanded,
   .dot-button,
   .icon-button,
-  .island__quiet-button,
   .music-wave-button,
   .music-control-button,
   .island__collapse-target,
@@ -207,12 +178,5 @@
 
   .music-control-button__track-change {
     animation: none;
-  }
-
-  .island__glass::before,
-  .island__glass::after,
-  .island__glass-highlight {
-    animation: none;
-    transition: none;
   }
 }

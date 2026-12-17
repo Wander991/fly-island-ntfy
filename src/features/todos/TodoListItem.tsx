@@ -1,19 +1,27 @@
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
-import { Check, GripVertical, Play, Trash2 } from "lucide-react";
+import { useRef, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { Check, GripVertical, Trash2 } from "lucide-react";
 import { useTranslation } from "../../i18n";
 import { getTodoTitleLineCount } from "../../utils/text";
 import type { TodoItem } from "./types";
 import { isUpdateTodo } from "./updateTodo";
 import { UpdateTodoAction } from "./UpdateTodoAction";
+import { TodoTitleEditor } from "./TodoTitleEditor";
+import { TodoStartControl } from "./TodoStartControl";
+import { TodoTimerActions } from "./TodoTimerActions";
+import { isTodoTimerEndingSoon, todoMinutes, type TodoDuration, type TodoDurations, type TodoTimer } from "./timer";
 import "./TodoListItem.css";
 
 export function TodoListItem({
   todo,
   isTodayMode,
   isActive,
+  timer = null,
+  durations = {},
+  onDurationChange = () => {},
+  todoTimerEnabled = false,
+  timerReminder = false,
   canReorder,
   isDragging,
-  isDragOver,
   isEditing,
   titleDraft,
   onTitleDraftChange,
@@ -24,16 +32,18 @@ export function TodoListItem({
   onStart,
   onDelete,
   onDragStart,
-  onDragMove,
-  onDragEnd,
-  onDragCancel,
 }: {
   todo: TodoItem;
   isTodayMode: boolean;
   isActive: boolean;
+  timer?: TodoTimer | null;
+  durations?: TodoDurations;
+  onDurationChange?: (id: string, minutes: number) => void;
+  todoTimerEnabled?: boolean;
+  /** The setter also asks how long before the end to remind (todoTimerReminder). */
+  timerReminder?: boolean;
   canReorder: boolean;
   isDragging: boolean;
-  isDragOver: boolean;
   isEditing: boolean;
   titleDraft: string;
   onTitleDraftChange: (value: string) => void;
@@ -41,15 +51,14 @@ export function TodoListItem({
   onCancelEdit: () => void;
   onStartEdit: (todo: TodoItem) => void;
   onToggle: (id: string) => void;
-  onStart: (id: string) => void;
+  onStart: (id: string, duration?: TodoDuration, remindMinutes?: number) => void;
   onDelete: (id: string) => void;
   onDragStart: (event: ReactPointerEvent<HTMLButtonElement>, todoId: string) => void;
-  onDragMove: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onDragEnd: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onDragCancel: () => void;
 }) {
   const t = useTranslation();
   const titleLineCount = getTodoTitleLineCount(todo.title);
+  const startButton = useRef<HTMLButtonElement>(null);
+  const activeTimer = todoTimerEnabled && isActive ? timer : null;
 
   return (
     <div
@@ -57,9 +66,9 @@ export function TodoListItem({
         "todo-item",
         todo.completed ? "todo-item--done" : "",
         isActive ? "todo-item--active" : "",
+        activeTimer && isTodoTimerEndingSoon(activeTimer) ? "todo-item--ending" : "",
         canReorder ? "todo-item--reorderable" : "",
         isDragging ? "todo-item--dragging" : "",
-        isDragOver ? "todo-item--drag-over" : "",
         !isTodayMode ? "todo-item--readonly" : "",
       ]
         .filter(Boolean)
@@ -86,22 +95,12 @@ export function TodoListItem({
         {todo.completed && <Check size={14} strokeWidth={2.5} />}
       </button>
       {isTodayMode && isEditing ? (
-        <input
-          className="todo-title-input"
+        <TodoTitleEditor
           value={titleDraft}
-          aria-label={t.todo.editTitle}
-          autoFocus
-          onChange={(event) => onTitleDraftChange(event.currentTarget.value)}
-          onBlur={onCommitEdit}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              onCommitEdit();
-            }
-
-            if (event.key === "Escape") {
-              onCancelEdit();
-            }
-          }}
+          label={t.todo.editTitle}
+          onChange={onTitleDraftChange}
+          onCommit={onCommitEdit}
+          onCancel={onCancelEdit}
         />
       ) : isTodayMode ? (
         <button
@@ -116,21 +115,17 @@ export function TodoListItem({
       )}
       {isTodayMode && (
         <>
-          {isUpdateTodo(todo) ? <UpdateTodoAction /> : <button
-            className={["todo-start", isActive ? "todo-start--active" : ""]
-              .filter(Boolean)
-              .join(" ")}
-            type="button"
-            aria-label={t.todo.actionOnTask(
-              isActive ? t.todo.stop : t.todo.start,
-              todo.title,
-            )}
-            disabled={todo.completed}
-            onClick={() => onStart(todo.id)}
-          >
-            <Play size={13} strokeWidth={2.4} />
-            <span>{isActive ? t.todo.stop : t.todo.start}</span>
-          </button>}
+          {isUpdateTodo(todo) ? <UpdateTodoAction /> : <TodoStartControl
+            todo={todo}
+            isActive={isActive}
+            activeTimer={activeTimer}
+            timerEnabled={todoTimerEnabled}
+            timerReminder={timerReminder}
+            minutes={todoMinutes(durations, todo.id)}
+            startRef={startButton}
+            onStart={onStart}
+            onDurationChange={(minutes) => onDurationChange(todo.id, minutes)}
+          />}
           <button
             className="todo-delete"
             type="button"
@@ -146,12 +141,13 @@ export function TodoListItem({
               aria-label={t.todo.reorderTask(todo.title)}
               disabled={isEditing}
               onPointerDown={(event) => onDragStart(event, todo.id)}
-              onPointerMove={onDragMove}
-              onPointerUp={onDragEnd}
-              onPointerCancel={onDragCancel}
             >
               <GripVertical size={15} strokeWidth={2.4} />
             </button>
+          )}
+          {activeTimer?.notified && (
+            <TodoTimerActions onComplete={() => onToggle(todo.id)}
+              onRepeat={() => onStart(todo.id, activeTimer.durationMinutes, activeTimer.remindMinutes ?? 0)} />
           )}
         </>
       )}

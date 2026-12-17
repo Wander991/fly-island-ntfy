@@ -50,6 +50,7 @@ const KNOWN_HOSTS: &[(&str, &str, &str)] = &[
     ("vscodium", "VSCodium", "editor"),
     ("cursor", "Cursor", "editor"),
     ("windsurf", "Windsurf", "editor"),
+    ("antigravity", "Antigravity", "editor"),
     ("trae", "Trae", "editor"),
     ("kiro", "Kiro", "editor"),
     ("zed", "Zed", "editor"),
@@ -60,6 +61,9 @@ const KNOWN_HOSTS: &[(&str, &str, &str)] = &[
     ("codex", "Codex", "app"),
     // The Codex desktop app moved into the ChatGPT package; its executable is ChatGPT.exe.
     ("chatgpt", "Codex", "app"),
+    ("deepseek harness", "DeepSeek Harness", "app"),
+    ("dsh-desktop", "DSH Desktop", "app"),
+    ("dsh desktop", "DSH Desktop", "app"),
 ];
 
 /// The host for an executable path: its known name, else the file name as is.

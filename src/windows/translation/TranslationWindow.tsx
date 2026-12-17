@@ -1,19 +1,21 @@
+import { TranslationLanguageSelects } from "../../features/translation";
 import { useTranslation } from "../../i18n";
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { ArrowRight, Check, Clipboard, Copy, Grip, Languages, LoaderCircle, Settings2, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { hasTranslationSecret, hideTranslationWindow, listenTranslationWindowOpened, readTranslationClipboard, setTranslationShortcut } from "../../features/translation/api";
-import type { Direction } from "../../features/translation/storage";
 import { DEFAULT_PROVIDER_MODELS } from "../../features/translation/providers";
 import { useTranslationSettings } from "../../features/translation/useTranslationSettings";
 import { openSettingsWindow } from "../settings/api";
 import { useAutoTranslate } from "../../features/translation/useAutoTranslate";
 import { useTranslationRequest } from "../../features/translation/useTranslationRequest";
+import { useDocumentTheme, useStoredTheme } from "../../features/appearance/useDocumentTheme";
 import "./TranslationWindow.css";
 
 export function TranslationWindow() {
   const t = useTranslation();
   const [settings, setSettings] = useTranslationSettings();
+  useDocumentTheme(useStoredTheme());
   const [input, setInput] = useState("");
   const [clipboardPreview, setClipboardPreview] = useState("");
   const [output, setOutput] = useState("");
@@ -31,11 +33,6 @@ export function TranslationWindow() {
   const skipAutoSource = useRef<string | null>(null);
   pasteOnOpenRef.current = settings.pasteClipboardOnOpen;
   const inputLength = Array.from(input).length;
-  const targetLanguage = settings.direction === "zh-en"
-    ? t.translator.english
-    : settings.direction === "en-zh"
-      ? t.translator.chinese
-      : t.translator.bilingual;
 
   // Keys are stored per service, so the saved state follows the selected one.
   useEffect(() => {
@@ -164,13 +161,8 @@ export function TranslationWindow() {
         </header>
 
         <div className="translation-window__toolbar">
-          <div className="translation-window__languages">
-            <select id="translation-direction" aria-label={t.translator.direction} value={settings.direction} disabled={isLoading} onChange={(event) => setSettings({ ...settings, direction: event.target.value as Direction })}>
-              <option value="auto">{t.translator.auto}</option><option value="zh-en">{t.translator.chinese}</option><option value="en-zh">{t.translator.english}</option>
-            </select>
-            <ArrowRight size={15} aria-hidden="true" />
-            <span>{targetLanguage}</span>
-          </div>
+          <TranslationLanguageSelects direction={settings.direction} disabled={isLoading}
+            onChange={(direction) => { setSettings((current) => ({ ...current, direction })); setOutput(""); setError(""); setDidCopy(false); }} />
           <span className="translation-window__provider">{providerLabel}</span>
         </div>
         <div className="translation-window__content">

@@ -1,14 +1,3 @@
-/* Registered so a scale change transitions the number itself (see .island below). Not inherited:
-   only .island reads it, and an inherited number that changes every frame restyled every element
-   of the open page on every frame (measured: style 59 -> 323ms and 8-9 dropped frames per open
-   at an expanded size other than 1, scripts/measure-island-motion.mjs). The stage sets the target,
-   --island-scale-target (stageStyle.ts). */
-@property --island-scale {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 1;
-}
-
 .island {
   /*
    * The island's motion: springs, sampled with linear() from a damped spring (from rest, so a late
@@ -18,25 +7,41 @@
    * The native stage shrinks 600ms after a resize (STAGE_SHRINK_DELAY in island/geometry.rs),
    * after either has finished.
    */
-  --island-spring-open: linear(0, 0.0335, 0.1145, 0.2201, 0.3345, 0.4474, 0.5522, 0.6455, 0.7259, 0.7931, 0.8479, 0.8917, 0.9257, 0.9516, 0.9708, 0.9846, 0.9941, 1.0005, 1.0044, 1.0066, 1.0076, 1.0077, 1.0073, 1.0066, 1.0055, 1.0043, 1.003, 1.0015, 1);
-  --island-spring-close: linear(0, 0.067, 0.2057, 0.3589, 0.5005, 0.6204, 0.7168, 0.7917, 0.8486, 0.8909, 0.922, 0.9446, 0.9609, 0.9725, 0.9808, 0.9866, 0.9908, 0.9942, 0.9972, 1);
+  --island-spring-open: cubic-bezier(0.34, 1.3, 0.64, 1);
+  --island-spring-close: cubic-bezier(0.16, 1, 0.3, 1);
   --island-motion: var(--island-spring-close);
   --island-motion-duration: 380ms;
-  --island-scale: var(--island-scale-target, 1);
-  --glass-pointer-x: 50%;
-  --glass-pointer-y: 18%;
-  --glass-page-accent: 116, 214, 255;
+  /* Normal and reduced-motion rules share these values so their timing cannot drift. */
+  --island-panel-fade-duration: 120ms;
+  --island-panel-slide-duration: 280ms;
+  --island-collapsed-fade-delay: 140ms;
+  --island-panel-open-fade-duration: 240ms;
+  --island-panel-open-slide-duration: 420ms;
+  --island-panel-open-fade-delay: 120ms;
+  --island-panel-open-slide-delay: 80ms;
   /*
-   * Island corner radii, all scaled from the expanded bottom radius in the appearance
-   * settings (stageStyle.ts) with the ratios of the original 30 / 22 / 14 px design.
+   * The two sizes (Appearance), from the stage (stageStyle.ts). Nothing animates a scale: the
+   * shape below takes its scaled size in px, and the collapsed bar and the page panel each keep
+   * their own fixed scale (.island__collapsed, .island__expanded). An animated scale re-rendered
+   * the whole island, page included, on every frame of every open and close.
+   */
+  --island-collapsed-scale: var(--island-collapsed-scale-target, 1);
+  --island-expanded-scale: var(--island-expanded-scale-target, 1);
+  /*
+   * Island corner radii from the appearance settings (stageStyle.ts): the open island's, with its
+   * panels scaled from it, and the collapsed bar's, set on its own (2026-11-18).
    * Rust scales its hit-test corners the same way (island/state.rs).
    */
   --island-radius: calc(var(--island-corner-radius-size, 42) * 1px);
-  --island-radius-collapsed: calc(var(--island-radius) * 22 / 30);
+  /* The collapsed bar's own setting since 2026-11-18 (no longer 12 / 30 of the open radius). */
+  --island-radius-collapsed: calc(var(--island-collapsed-corner-radius-size, 16.8) * 1px);
   /* Inner panels sit 20px inside the expanded island, so this keeps their corners concentric. */
   --island-panel-radius: max(8px, calc(var(--island-radius) - 20px));
   /* A box inside a panel with the usual 16px padding (inner = outer - padding). */
   --island-card-radius: max(var(--corner-xs), calc(var(--island-panel-radius) - 16px));
+  /* The shape's own corners, at the scale of its state (the panels inside are scaled already). */
+  --island-shape-radius: calc(var(--island-radius) * var(--island-expanded-scale));
+  --island-shape-radius-collapsed: calc(var(--island-radius-collapsed) * var(--island-collapsed-scale));
   /* The 1px rim of the expanded island (.island::after); the collapsed bar has none. */
   --island-rim: transparent;
   /*
@@ -50,28 +55,67 @@
   color: var(--color-text);
   /* A flat fill, the same colour the collapsed island shows, without grid lines or shading.
      The opacity setting fades only this fill (stageStyle.ts), never the text on it. */
-  background: var(--island-fill, var(--island-background-color));
+  --island-material-fill: var(--island-fill, var(--island-background-color));
+  background: var(--island-material-fill);
   border: 0;
   overflow: visible;
-  /* transform, not zoom: Rust's hit test (island/passthrough.rs) assumes a box of base size x
-     scale, centred at the top. The transition runs on --island-scale, not on transform: a
-     transform transition runs on the compositor, which resamples the island's first raster and
-     blurs every word while the island opens or closes (roadmap F14). Interpolating the number
-     re-renders the text at each frame's scale; the island relays out every frame anyway, as its
-     width and height animate. No will-change, for the same reason. */
-  transform: scale(var(--island-scale));
-  transform-origin: top center;
+  /*
+   * Only the shape moves: its width, height and corners, already scaled (Rust's hit test,
+   * island/passthrough.rs, assumes a box of base size x scale, centred at the top). Its children
+   * keep their size, so a frame lays out the shape alone and paints a rounded rectangle, while the
+   * page panel rides on a layer of its own (useMotionLayer.ts) and is not drawn again.
+   */
   transition:
     width var(--island-motion-duration) var(--island-motion),
     height var(--island-motion-duration) var(--island-motion),
-    border-radius var(--island-motion-duration) var(--island-motion),
-    --island-scale var(--island-motion-duration) var(--island-motion);
+    border-radius var(--island-motion-duration) var(--island-motion);
 }
 
+/* An adaptive message preview grows the collapsed island on the opening spring, and shrinks back
+   on the closing one when it ends (useMessageNotice, noticeLayout.ts). */
+.island--notice {
+  --island-motion: var(--island-spring-open);
+  --island-motion-duration: 480ms;
+}
+
+/* The shape and bar retarget the running CSS transition together between mode springs. */
+.island.island--collapsed.island--width-motion {
+  --island-width-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --island-width-duration: 400ms;
+  transition-duration: var(--island-width-duration), var(--island-motion-duration), var(--island-motion-duration);
+  transition-timing-function: var(--island-width-ease), var(--island-motion), var(--island-motion);
+}
+
+[data-live-width] .island.island--collapsed.island--width-motion {
+  --island-width-duration: 0ms;
+}
+
+.island--width-motion .island__collapsed {
+  transition:
+    opacity var(--island-panel-fade-duration) ease var(--island-collapsed-fade-delay),
+    transform var(--island-panel-slide-duration) cubic-bezier(0.16, 1, 0.3, 1),
+    width var(--island-width-duration) var(--island-width-ease),
+    margin-left var(--island-width-duration) var(--island-width-ease);
+}
+
+/* Old WebView2 must never substitute an unsupported linear() into a transition shorthand. */
+@supports (transition-timing-function: linear(0, 1)) {
+  .island {
+    --island-spring-open: linear(0, 0.0335, 0.1145, 0.2201, 0.3345, 0.4474, 0.5522, 0.6455, 0.7259, 0.7931, 0.8479, 0.8917, 0.9257, 0.9516, 0.9708, 0.9846, 0.9941, 1.0005, 1.0044, 1.0066, 1.0076, 1.0077, 1.0073, 1.0066, 1.0055, 1.0043, 1.003, 1.0015, 1);
+    --island-spring-close: linear(0, 0.067, 0.2057, 0.3589, 0.5005, 0.6204, 0.7168, 0.7917, 0.8486, 0.8909, 0.922, 0.9446, 0.9609, 0.9725, 0.9808, 0.9866, 0.9908, 0.9942, 0.9972, 1);
+  }
+}
+
+/*
+ * clip, not hidden: hidden only hides the scrollbar, and focus() or scrollIntoView() inside the
+ * taller page panel could still scroll this box. The scroll stayed, so the collapsed text and the
+ * open page sat higher than the frame until a restart (#177). hidden stays for old engines.
+ */
 .island__surface {
   position: absolute;
   inset: 0;
   overflow: hidden;
+  overflow: clip;
   border-radius: inherit;
   corner-shape: var(--island-corner-shape, round);
 }
@@ -92,262 +136,109 @@
   pointer-events: none;
 }
 
-.island--music {
-  --glass-page-accent: 182, 156, 255;
-}
-
-.island--clipboard {
-  --glass-page-accent: 244, 167, 196;
-}
-
-.island--shelf {
-  --glass-page-accent: 110, 231, 200;
-}
-
 .island__glass {
   display: none;
 }
 
-.island--appearance-liquidGlass {
-  isolation: isolate;
-  background:
-    linear-gradient(180deg, rgba(0, 0, 0, 0.36), transparent 96px),
-    linear-gradient(
-      145deg,
-      rgba(255, 255, 255, var(--glass-soft-alpha)),
-      transparent 42%
-    ),
-    linear-gradient(
-      165deg,
-      transparent 42%,
-      rgba(2, 8, 14, 0.08)
-    ),
-    var(--glass-tint-color);
-  box-shadow:
-    0 18px 46px rgba(0, 0, 0, var(--glass-shadow-alpha)),
-    inset 0 1px 0 rgba(255, 255, 255, var(--glass-inset-alpha)),
-    inset 0 -1px 0 rgba(8, 18, 28, 0.16),
-    inset 1px 0 0 rgba(130, 224, 255, var(--glass-cyan-alpha)),
-    inset -1px 0 0 rgba(255, 158, 230, var(--glass-magenta-alpha));
-  backdrop-filter: blur(var(--glass-panel-blur)) saturate(1.18);
-  -webkit-backdrop-filter: blur(var(--glass-panel-blur)) saturate(1.18);
-}
-
-.island--appearance-liquidGlass.island--glass-css-fallback {
-  background:
-    linear-gradient(145deg, var(--color-white-a12), transparent 42%),
-    linear-gradient(165deg, transparent 40%, rgba(4, 12, 20, 0.2)),
-    var(--glass-tint-color);
-}
-
-.island--appearance-liquidGlass .island__glass {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  display: block;
-  overflow: hidden;
-  border-radius: inherit;
-  corner-shape: var(--island-corner-shape, round);
-  pointer-events: none;
-}
-
-.island__glass::before,
-.island__glass::after,
-.island__glass-refraction,
-.island__glass-highlight {
-  content: "";
-  position: absolute;
-  pointer-events: none;
-}
-
-.island__glass::before {
-  width: 48%;
-  aspect-ratio: 1;
-  left: var(--glass-pointer-x);
-  top: var(--glass-pointer-y);
-  border-radius: var(--radius-circle);
-  background: radial-gradient(
-    circle,
-    rgba(255, 255, 255, var(--glass-glow-alpha)),
-    rgba(var(--glass-page-accent), var(--glass-accent-alpha)) 38%,
-    transparent 70%
-  );
-  filter: blur(20px);
-  opacity: 0.9;
-  transform: translate(-50%, -50%);
-  transition:
-    left 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    top 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.island__glass::after {
-  inset: 0;
-  border-radius: inherit;
-  corner-shape: var(--island-corner-shape, round);
-  background:
-    linear-gradient(112deg, rgba(116, 214, 255, 0.1), transparent 16% 82%, rgba(255, 156, 224, 0.08)),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.13), transparent 22% 82%, rgba(20, 40, 52, 0.08));
-  mix-blend-mode: screen;
-  opacity: var(--glass-refraction-opacity);
-}
-
-.island__glass-refraction {
-  inset: 1px;
-  border: 1px solid rgba(255, 255, 255, var(--glass-border-alpha));
-  border-radius: inherit;
-  corner-shape: var(--island-corner-shape, round);
-  box-shadow:
-    inset 0 0 14px rgba(var(--glass-page-accent), var(--glass-inner-accent-alpha)),
-    inset 0 0 2px rgba(255, 255, 255, 0.24);
-}
-
-.island__glass-highlight {
-  top: 2px;
-  left: var(--glass-pointer-x);
-  width: 42%;
-  height: 2px;
-  border-radius: var(--radius-pill);
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.82), transparent);
-  filter: blur(0.4px);
-  opacity: var(--glass-highlight-opacity);
-  transform: translateX(-50%);
-  transition: left 280ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
 .island--expanded.island--todo {
-  color: #f8f4e9;
+  color: color-mix(in srgb, rgb(var(--ink-rgb)) calc(var(--is-light) * 100%), #f8f4e9);
 }
 
 .island--collapsed {
-  width: var(--collapsed-island-width);
-  height: 38px;
-  border-radius: 0 0 var(--island-radius-collapsed) var(--island-radius-collapsed);
+  width: calc(var(--collapsed-island-width) * var(--island-collapsed-scale));
+  height: calc(var(--collapsed-island-height, 38px) * var(--island-collapsed-scale));
+  border-radius: 0 0 var(--island-shape-radius-collapsed) var(--island-shape-radius-collapsed);
   /* The island is a surface, not a link: only its small buttons show the hand. */
   cursor: default;
-  background:
+  --island-material-fill:
     /* The shading fades with the fill (classic opacity). */
-    linear-gradient(180deg, rgba(255, 255, 255, calc(0.06 * var(--island-fill-alpha, 1))), rgba(0, 0, 0, calc(0.22 * var(--island-fill-alpha, 1)))),
+    linear-gradient(180deg, color-mix(in srgb, var(--island-shade-top) calc(var(--island-fill-alpha, 1) * 100%), transparent), color-mix(in srgb, var(--island-shade-bottom) calc(var(--island-fill-alpha, 1) * 100%), transparent)),
     var(--island-fill, var(--island-background-color));
   box-shadow: none;
 }
 
+/*
+ * Small collapsed radii use analytic round corners instead of path-clipped superellipse so
+ * Chromium's GPU RRect antialiasing keeps bottom corners smooth across all materials.
+ */
+.island--collapsed:not(.island--tucked):not(.island--shoulders) {
+  --island-corner-shape: round;
+  --island-shape-radius-collapsed: var(--island-collapsed-round-radius, calc(var(--island-radius-collapsed) * var(--island-collapsed-scale)));
+}
+
 /* Lit only for keyboard focus: a mouse click on one of its buttons should not leave a white line. */
-.island--collapsed:has(:focus-visible) {
+.island--collapsed:has(:focus-visible:not(.island__agent-light)) {
   box-shadow:
-    inset 0 -1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 -1px 0 rgba(var(--overlay-rgb), 0.26),
     inset 0 0 18px var(--color-white-a08),
     0 5px 16px rgba(0, 0, 0, 0.12);
-}
-
-.island--appearance-liquidGlass.island--collapsed {
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.11), transparent 42%),
-    linear-gradient(180deg, transparent 48%, rgba(6, 16, 24, 0.1)),
-    var(--glass-collapsed-tint-color);
-  box-shadow:
-    0 12px 34px rgba(0, 0, 0, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.36),
-    inset 0 -1px 0 rgba(8, 22, 32, 0.18),
-    inset 1px 0 0 rgba(116, 214, 255, 0.14),
-    inset -1px 0 0 rgba(255, 156, 224, 0.08);
-}
-
-.island--appearance-liquidGlass.island--collapsed:has(:focus-visible) {
-  box-shadow:
-    0 8px 26px rgba(0, 0, 0, 0.2),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.38),
-    inset 0 0 18px var(--color-white-a10),
-    inset 1px 0 0 rgba(116, 214, 255, 0.24),
-    inset -1px 0 0 rgba(255, 156, 224, 0.16);
-}
-
-.island--appearance-liquidGlass.island--expanded .island__glass::after {
-  animation: glassBloomExpand 440ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
-}
-
-.island--appearance-liquidGlass.island--collapsed .island__glass::after {
-  animation: glassBloomCollapse 360ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
-}
-
-@keyframes glassBloomExpand {
-  0% {
-    opacity: 0.28;
-    transform: scale(0.7, 0.28);
-    transform-origin: top center;
-  }
-  48% {
-    opacity: 1;
-    transform: scale(1.015, 1.02);
-  }
-  100% {
-    opacity: var(--glass-refraction-opacity);
-    transform: none;
-  }
-}
-
-@keyframes glassBloomCollapse {
-  0% {
-    opacity: var(--glass-refraction-opacity);
-    transform: none;
-  }
-  52% {
-    opacity: 0.9;
-    transform: scale(1.02, 0.76);
-    transform-origin: top center;
-  }
-  100% {
-    opacity: var(--glass-refraction-opacity);
-    transform: none;
-  }
 }
 
 .island--expanded {
   --island-motion: var(--island-spring-open);
   --island-motion-duration: 560ms;
   --island-rim: var(--color-white-a08);
-  width: 560px;
-  height: var(--expanded-island-height, 306px);
-  border-radius: 0 0 var(--island-radius) var(--island-radius);
+  width: calc(560px * var(--island-expanded-scale));
+  height: calc(var(--expanded-island-height, 306px) * var(--island-expanded-scale));
+  border-radius: 0 0 var(--island-shape-radius) var(--island-shape-radius);
   cursor: default;
 }
 
-/* Liquid glass draws its own rim (the refraction border). */
-.island--appearance-liquidGlass.island--expanded {
-  --island-rim: transparent;
+/* A light island over a light window would have no edge: a soft shadow sets it apart. */
+[data-tone="light"] .island--expanded {
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+
+[data-tone="light"] .island--collapsed:not(:has(:focus-visible:not(.island__agent-light))) {
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.1);
 }
 
 /* Away from the top edge the island floats: a full pill collapsed, evenly rounded expanded. */
 .island--detached.island--collapsed {
-  border-radius: var(--island-radius-collapsed);
+  border-radius: var(--island-shape-radius-collapsed);
 }
 
 .island--detached.island--expanded {
-  border-radius: var(--island-radius);
+  border-radius: var(--island-shape-radius);
 }
 
+/*
+ * The capsule (islandShape.ts) collapses to a true pill: its radius is half the bar's height, and
+ * the ends stay round whatever corner shape the open island uses.
+ */
+.island--capsule.island--collapsed:not(.island--tucked) {
+  --island-corner-shape: round;
+}
+
+/*
+ * The collapsed bar and the page panel, each at its own fixed scale. The 6px slide is a translate
+ * in front of that scale: it moves the layer without drawing it again, and as the scale itself
+ * never animates the text is drawn at its final size and stays sharp.
+ */
 .island__collapsed,
 .island__expanded {
   position: absolute;
   top: 0;
   left: 50%;
   z-index: 2;
-  /* The 6px slide moves `top`, not a transform, and nothing is promoted ahead (no will-change):
-     a layer of its own would be resampled mid-slide and lose ClearType, blurring the text. */
+  transform-origin: top center;
   transition:
-    opacity 120ms ease,
-    top 280ms cubic-bezier(0.16, 1, 0.3, 1);
+    opacity var(--island-panel-fade-duration) ease,
+    transform var(--island-panel-slide-duration) cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .island__collapsed {
   width: var(--collapsed-island-width);
-  height: 38px;
+  height: var(--collapsed-island-height, 38px);
   margin-left: calc(var(--collapsed-island-width) / -2);
   display: flex;
   align-items: center;
   gap: var(--space-md);
-  padding: 0 18px;
+  /* Settings → Appearance → Collapsed island → Side space (18px by default). */
+  padding: 0 var(--collapsed-island-padding, 18px);
   opacity: 1;
-  transition-delay: 140ms, 0s;
+  transform: var(--island-collapsed-shown, scale(var(--island-collapsed-scale)));
+  transition-delay: var(--island-collapsed-fade-delay), 0s;
 }
 
 /* Tucked, only the island's bottom rim is on screen: show it empty, not cut-off contents.
@@ -361,8 +252,16 @@
 .island--expanded .island__collapsed {
   pointer-events: none;
   opacity: 0;
-  top: -6px;
+  transform: var(--island-collapsed-hidden, translateY(-6px) scale(var(--island-collapsed-scale)));
   transition-delay: 0s;
+}
+
+/* Pause infinite keyframe animations inside invisible panes so Chromium stops compositing them at 60 fps. */
+.island--collapsed .island__expanded *,
+.island--tucked .island__expanded *,
+.island--expanded .island__collapsed *,
+.island--tucked .island__collapsed * {
+  animation-play-state: paused;
 }
 
 .island__expanded {
@@ -372,10 +271,11 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2xl);
-  padding: 18px 20px 20px;
+  /* Keep the button corners inside even the largest round, detached island. */
+  padding: 18px max(20px, calc(var(--island-radius) * 0.45)) 20px;
   pointer-events: none;
   opacity: 0;
-  top: -6px;
+  transform: var(--island-panel-hidden);
 }
 
 .island--preparing.island--collapsed .island__surface {
@@ -390,13 +290,20 @@
 .island--expanded .island__expanded {
   pointer-events: auto;
   opacity: 1;
-  top: 0;
+  transform: var(--island-panel-shown);
   /* The page fades in once the island has some size (120ms in, a fifth of the way), and the
-     6px drop rides the same spring. Height follows the shell (.island) between pages. */
+     6px drop rides the same spring. Between pages the panel takes its new height at once (laid
+     out once, not on every frame); the shape's own height transition uncovers or trims it. */
   transition:
-    opacity 240ms ease-out 120ms,
-    top 420ms var(--island-spring-open) 80ms,
-    height 560ms var(--island-spring-open);
+    opacity var(--island-panel-open-fade-duration) ease-out var(--island-panel-open-fade-delay),
+    transform var(--island-panel-open-slide-duration) var(--island-spring-open) var(--island-panel-open-slide-delay);
+}
+
+/* Translation opens on the same spring as the other pages, but its panel only fades in: on the
+   tallest page the 6px drop on top of the growing shape read as a rush downwards (2026-11-11,
+   owner). */
+.island--translation .island__expanded {
+  transform: var(--island-panel-shown);
 }
 
 .island__content {
@@ -405,9 +312,38 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .island--appearance-liquidGlass.island--expanded .island__glass::after,
-  .island--appearance-liquidGlass.island--collapsed .island__glass::after {
-    animation: none;
+  /* Product decision (2026-11-13): opening/closing always plays in full. Override base.css
+     only on the shape and its two panels; controls and page contents still reduce motion. */
+  .island {
+    transition-duration: var(--island-width-duration, var(--island-motion-duration)), var(--island-motion-duration), var(--island-motion-duration) !important;
+  }
+
+  .island__collapsed,
+  .island__expanded {
+    transition-duration: var(--island-panel-fade-duration), var(--island-panel-slide-duration) !important;
+  }
+
+  .island__collapsed {
+    transition-delay: var(--island-collapsed-fade-delay), 0s !important;
+  }
+
+  .island--width-motion .island__collapsed {
+    transition-duration: var(--island-panel-fade-duration), var(--island-panel-slide-duration), var(--island-width-duration), var(--island-width-duration) !important;
+    transition-delay: var(--island-collapsed-fade-delay), 0s, 0s, 0s !important;
+  }
+
+  .island--tucked .island__collapsed,
+  .island--expanded .island__collapsed {
+    transition-delay: 0s !important;
+  }
+
+  .island--preparing.island--collapsed .island__expanded {
+    transition-duration: 0s !important;
+  }
+
+  .island--expanded .island__expanded {
+    transition-duration: var(--island-panel-open-fade-duration), var(--island-panel-open-slide-duration) !important;
+    transition-delay: var(--island-panel-open-fade-delay), var(--island-panel-open-slide-delay) !important;
   }
 }
 
@@ -416,5 +352,6 @@
 @supports not (corner-shape: superellipse(1.6)) {
   .island {
     --island-radius: calc(var(--island-corner-radius-size, 42) * 1px / 1.4);
+    --island-radius-collapsed: calc(var(--island-collapsed-corner-radius-size, 16.8) * 1px / 1.4);
   }
 }

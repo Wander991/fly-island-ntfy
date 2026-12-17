@@ -1,0 +1,324 @@
+/*
+ * The glass materials (Appearance → Style → Material). Their variables come from glassStyle.ts.
+ * backdrop-filter has nothing to blur over the transparent island window, so the blur is done in
+ * Rust from Desktop Duplication (island/glass_capture.rs) and drawn on a still canvas under the
+ * pane (.island__glass-backdrop, useGlassCapture.ts) that the island only clips as it resizes.
+ * Without frames (paused, unsupported) the pane is a tint over a clear window.
+ *
+ * Nothing that costs to paint resizes with the island's spring (2026-11, docs/archive/
+ * investigations/glass-material-backdrop.md): the drop shadow is a fixed-size layer scaled with a transform in
+ * step with the shape (.island__glass-shadow), the backdrop and its grain sit on the still layer,
+ * and the lens edge is a gradient instead of a blurred inset glow.
+ * Each glass works in both tones ([data-tone], from the island colour): the lit edges stay white,
+ * the shadows and the text halo follow the tone.
+ */
+
+.island:is(.island--material-liquidGlass, .island--material-frostedGlass) {
+  /* One small noise tile, rasterized once and repeated: the pane reads as glass, not a flat colour. */
+  --glass-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 1'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23n)'/%3E%3C/svg%3E");
+  /* The glass draws its own rim. */
+  --island-rim: transparent;
+  isolation: isolate;
+  --island-material-fill:
+    linear-gradient(180deg, rgba(255, 255, 255, var(--glass-sheen-alpha)), transparent 46%),
+    var(--glass-tint-color);
+  /* The shadow is .island__glass-shadow, which does not repaint as the shape moves. */
+  box-shadow: none;
+}
+
+/* Collapsed and open share one fill, so closing never swaps the background mid-spring. */
+:is(.island--material-liquidGlass, .island--material-frostedGlass).island--collapsed {
+  box-shadow: none;
+}
+
+/*
+ * The drop shadow: a box the size of the open island, scaled down to the collapsed bar with a
+ * transform. The transform runs on the shape's own curve and duration, so it keeps step with the
+ * width and height (both are linear in the same eased progress), and the compositor plays it
+ * without painting the 46px blur again on every frame. A box shadow draws only outside its box,
+ * so it never dims what shows through the pane.
+ */
+.island__glass-shadow {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: calc(560px * var(--island-expanded-scale));
+  height: calc(var(--expanded-island-height, 306px) * var(--island-expanded-scale));
+  border-radius: 0 0 var(--island-shape-radius) var(--island-shape-radius);
+  corner-shape: var(--island-corner-shape, round);
+  /* Short: a 46px blur ran past the bottom of the window under a tall page and was cut off there in
+     a hard line (2026-11-18, owner). Pulled in at the sides (the negative spread) so it falls only
+     below the pane: around the sides it read as a faint second border (2026-11-18, owner). */
+  box-shadow: 0 12px 20px -10px rgba(0, 0, 0, calc(var(--glass-shadow-alpha) + 0.06 - var(--is-light) * 0.08));
+  pointer-events: none;
+  opacity: 0.85;
+  transform-origin: top center;
+  transform: translateX(-50%) scale(var(--glass-shadow-collapsed-scale, 0.6, 0.12));
+  transition:
+    transform var(--island-motion-duration) var(--island-motion),
+    opacity var(--island-motion-duration) ease;
+}
+
+.island--expanded > .island__glass-shadow {
+  opacity: 1;
+  transform: translateX(-50%);
+  /* Darkens with the page fading in, not under the empty pane. The height follows a page switch on
+     the shape's own spring: jumping to the new height at once left the shadow hanging below a
+     shape still growing, or across one still shrinking, for the 560ms in between (2026-11-19,
+     owner: 展开下方断层的阴影). Only while open: opening and closing keep the height as it is. */
+  transition:
+    transform var(--island-motion-duration) var(--island-motion),
+    height var(--island-motion-duration) var(--island-motion),
+    opacity var(--island-panel-open-fade-duration) ease-out var(--island-panel-open-fade-delay);
+}
+
+.island--detached > .island__glass-shadow {
+  border-radius: var(--island-shape-radius);
+}
+
+/* A message grown past the collapsed bar: the shadow is scaled to the bar, so it would sit inside
+   the larger shape and show only as a dark smudge at its bottom. */
+.island--tucked > .island__glass-shadow,
+.island--notice > .island__glass-shadow {
+  opacity: 0;
+}
+
+/*
+ * The live backdrop (useGlassCapture.ts, island/glass_capture.rs): what is behind the island,
+ * blurred, on a canvas fixed to the window rather than to the island. "50% - 50vw" is the window's
+ * left edge seen from the centred island (50% is the island's current half width), so as the
+ * shape grows and shrinks the picture stays put and is only clipped. The tint, the frosted wash
+ * and the grain lie over it in the same still box.
+ */
+.island__glass-backdrop {
+  position: absolute;
+  top: var(--glass-frame-y, 0px);
+  left: calc(50% - 50vw + var(--glass-frame-x, 0px));
+  display: block;
+  width: var(--glass-frame-width, 100vw);
+  height: var(--glass-frame-height, 100vh);
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 160ms ease-out,
+    visibility 0s linear 160ms;
+}
+
+:root[data-glass-backdrop] .island__glass-backdrop {
+  opacity: 1;
+  visibility: visible;
+  transition:
+    opacity 160ms ease-out,
+    visibility 0s linear 0s;
+}
+
+/* Its own layer while the island opens or closes (data-moving, useMotionLayer.ts): inside the
+   moving clip, the window-sized tint, veil and grain were painted again on every frame, which
+   halved the frame rate while opening (2026-11-19, owner: 展开收起卡卡的; measure-island-motion.mjs,
+   median frame 33 → 16.7ms). Not kept: text over a layer of its own loses subpixel antialiasing. */
+.island[data-moving] .island__glass-backdrop {
+  will-change: transform;
+}
+
+.island__glass-backdrop canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.island__glass-backdrop::before,
+.island__glass-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+/*
+ * The contrast veil: the island's own colour, deeper the more the backdrop works against the text
+ * (useGlassCapture.ts measures it). White text in the dark tone over a white web page, or dark text
+ * in the light tone over a dark wallpaper, had too little contrast to read (2026-11-18, owner).
+ * Nothing is added while the backdrop already contrasts with the text.
+ */
+.island__glass-backdrop {
+  --glass-contrast: calc(
+    (1 - var(--is-light)) * clamp(0, (var(--glass-backdrop-luma, 0) - 0.22) * 0.9, 0.62)
+    + var(--is-light) * clamp(0, (0.78 - var(--glass-backdrop-luma, 1)) * 0.9, 0.58)
+  );
+}
+
+/* Light liquid glass: the veil started under any wallpaper darker than 0.78, so a blue desktop got a
+   third of white on top of the tint and the pane read as frosted (2026-11-30, owner: 浅色液态玻璃像
+   磨砂). It now starts only under a darker backdrop and stays thinner; dark text keeps its contrast
+   over a dark wallpaper (black on the veiled 0.1 backdrop is still about 6:1). */
+.island--material-liquidGlass .island__glass-backdrop {
+  --glass-contrast: calc(
+    (1 - var(--is-light)) * clamp(0, (var(--glass-backdrop-luma, 0) - 0.22) * 0.9, 0.62)
+    + var(--is-light) * clamp(0, (0.6 - var(--glass-backdrop-luma, 1)) * 0.8, 0.36)
+  );
+}
+
+.island__glass-backdrop::before {
+  background-image:
+    linear-gradient(var(--glass-backdrop-wash, transparent), var(--glass-backdrop-wash, transparent)),
+    linear-gradient(
+      color-mix(in srgb, var(--island-background-color) calc(var(--glass-contrast) * 100%), transparent),
+      color-mix(in srgb, var(--island-background-color) calc(var(--glass-contrast) * 100%), transparent)
+    ),
+    linear-gradient(var(--glass-backdrop-tint-color), var(--glass-backdrop-tint-color));
+}
+
+.island__glass-backdrop::after {
+  background-image: var(--glass-grain);
+  background-size: 128px;
+  opacity: var(--glass-grain-opacity);
+}
+
+:root[data-glass-backdrop] .island__glass::after {
+  display: none;
+}
+
+/*
+ * When the live blurred backdrop is active, move the fallback fill onto .island__surface so only
+ * one rounded clip boundary composites over the transparent window (preventing double-alpha
+ * jagged edges and opaque corner fringe on collapsed glass).
+ */
+:root[data-glass-backdrop] .island:is(.island--material-liquidGlass, .island--material-frostedGlass):not(.island--shoulders):not(.island--tuck-line) {
+  background: transparent;
+}
+
+:root[data-glass-backdrop] .island:is(.island--material-liquidGlass, .island--material-frostedGlass):not(.island--shoulders):not(.island--tuck-line) > .island__surface {
+  background: var(--island-material-fill);
+}
+
+:is(.island--material-liquidGlass, .island--material-frostedGlass).island--collapsed:has(:focus-visible) {
+  box-shadow:
+    inset 0 -1px 0 rgba(255, 255, 255, 0.5),
+    inset 0 0 18px var(--color-white-a10),
+    0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+/*
+ * No text halo: a 2px shadow under every glyph read as blurred text on both glasses (2026-11-18,
+ * owner). Readability over a busy desktop comes from the tint, the contrast veil above and text a
+ * step stronger than on the opaque island: the muted levels faded into the backdrop.
+ */
+.island:is(.island--material-liquidGlass, .island--material-frostedGlass) {
+  --text-1-alpha: 1;
+  --text-2-alpha: 0.86;
+  --text-3-alpha: 0.74;
+  --text-placeholder-alpha: 0.62;
+  --text-1: rgba(var(--ink-rgb), var(--text-1-alpha));
+  --text-2: rgba(var(--ink-rgb), var(--text-2-alpha));
+  --text-3: rgba(var(--ink-rgb), var(--text-3-alpha));
+  --text-placeholder: rgba(var(--ink-rgb), var(--text-placeholder-alpha));
+}
+
+.island:is(.island--material-liquidGlass, .island--material-frostedGlass) .island__content {
+  --color-text-muted: rgba(var(--page-ink-rgb), 0.86);
+  --color-text-subtle: rgba(var(--page-ink-rgb), 0.72);
+}
+
+:is(.island--material-liquidGlass, .island--material-frostedGlass) .island__glass {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  /* No clip of its own: .island__surface already clips to the shape, and a second clip to the
+     smooth (superellipse) corner is a path clip, redrawn on every frame of the spring. */
+  border-radius: inherit;
+  corner-shape: var(--island-corner-shape, round);
+  pointer-events: none;
+}
+
+.island__glass::after,
+.island__glass-refraction {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+
+.island__glass::after,
+.island__material--glass::after {
+  inset: 0;
+  background-image: var(--glass-grain);
+  background-size: 128px;
+  opacity: var(--glass-grain-opacity);
+}
+
+/*
+ * The thick edge of the pane is only the soft lens glow below: no hairline round it. A 1px white
+ * rim (with a lit top line and, on the dark tone, a dark hairline inside it) read as a white border
+ * round the island on both tones (2026-12-04, owner: 液态玻璃和磨砂玻璃下都会有一层白边); before
+ * that a second white line on the bottom edge read as a raised lip (2026-11-30).
+ */
+.island__glass-refraction {
+  inset: 0;
+  border-radius: inherit;
+  corner-shape: var(--island-corner-shape, round);
+}
+
+/* The lens edge: light gathering where the glass curves, brightest in the corners and even along
+   the sides and the bottom (an ellipse through the corners, centred a little above the middle), as
+   gradients rather than a blurred inset shadow, which repainted a 16px blur on every frame. */
+.island__glass-refraction::before,
+.island__material--glass::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(farthest-corner at 50% 40%, transparent 66%, rgba(255, 255, 255, var(--glass-inner-glow-alpha)) 100%),
+    linear-gradient(180deg, rgba(255, 255, 255, calc(var(--glass-inner-glow-alpha) * 0.75)), transparent 46%);
+}
+
+.island__material--glass::before {
+  content: var(--glass-shouldered-lens, none);
+  z-index: 1;
+}
+
+/*
+ * Frosted glass (after the Windows control centre the user showed): a milky pane on a light island,
+ * a smoky one on a dark island, mostly opaque so what is behind only shows as colour. A wash of white
+ * over the tint stands in for the frosting a blur would give. No rim (it read as a white border,
+ * 2026-12-04), no pointer light or streak: frosted glass does not shine.
+ */
+.island.island--material-frostedGlass {
+  --glass-backdrop-wash: rgba(255, 255, 255, calc((0.06 + var(--is-light) * 0.16) * var(--island-fill-alpha, 1)));
+  --island-material-fill:
+    linear-gradient(180deg, rgba(255, 255, 255, var(--glass-sheen-alpha)), transparent 60%),
+    linear-gradient(var(--glass-backdrop-wash), var(--glass-backdrop-wash)),
+    var(--glass-tint-color);
+}
+
+/*
+ * Panels inside the pane (translation, the file shelf, the settings page's list). On the classic
+ * island they sit on an opaque deep base; on glass that read as a black (or white) box cut into
+ * the pane. Here they are a faint layer of the tone's overlay with a hairline and a lit top edge,
+ * the way the message and clipboard cards already sit on it, so the glass shows through.
+ */
+.island:is(.island--material-liquidGlass, .island--material-frostedGlass) {
+  /* A faint white mist, the glass's own colour: a dark grey veil read as a black box cut into the
+     pane (file shelf, translation; 2026-11-18, owner). The contrast veil keeps text readable. */
+  --inner-panel-fill:
+    linear-gradient(160deg, rgba(255, 255, 255, calc(0.09 + var(--is-light) * 0.22)), rgba(255, 255, 255, calc(0.04 + var(--is-light) * 0.14)));
+  --inner-panel-edge:
+    inset 0 0 0 1px rgba(var(--overlay-rgb), 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, calc(0.08 + var(--is-light) * 0.32));
+  --inner-panel-sidebar: rgba(var(--overlay-rgb), 0.05);
+  /* The ring that parts a badge from what it sits on takes the pane's own tint. */
+  --inner-panel-cutout: var(--glass-tint-color);
+}
+
+/* Liquid glass is clear: on the light tone the mist stays a breath of white, or every card and the
+   input bar turn the pane milky again. No grain either, which is what makes a pane read as frosted. */
+.island.island--material-liquidGlass {
+  --glass-grain: none;
+  --inner-panel-fill:
+    linear-gradient(160deg, rgba(255, 255, 255, calc(0.09 + var(--is-light) * 0.13)), rgba(255, 255, 255, calc(0.04 + var(--is-light) * 0.08)));
+}
+
+/* Frosted glass is milky already: a thinner mist is enough. */
+.island.island--material-frostedGlass {
+  --inner-panel-fill:
+    linear-gradient(160deg, rgba(255, 255, 255, calc(0.07 + var(--is-light) * 0.16)), rgba(255, 255, 255, calc(0.03 + var(--is-light) * 0.1)));
+}

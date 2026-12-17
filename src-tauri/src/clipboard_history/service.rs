@@ -1,50 +1,40 @@
 //! History service, clipboard reads and writes, and the clipboard listener window.
 
 use arboard::{Clipboard, ImageData};
-use base64::{engine::general_purpose, Engine as _};
-use image::RgbaImage;
-use std::{
-    borrow::Cow,
-    fs,
-    sync::{
-        mpsc::{self, SyncSender},
-        Mutex, OnceLock,
-    },
-    thread,
-    time::Duration,
-};
-use tauri::{Emitter, Manager};
-use windows::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-    UI::WindowsAndMessaging::{WM_CLIPBOARDUPDATE, WM_HOTKEY},
-};
+use image::{ImageReader, RgbaImage};
+use std::{borrow::Cow, fs, path::Path, thread, time::Duration};
+use tauri::Emitter;
 
-use super::hotkey::{
-    refresh_registered_hotkey, request_hotkey_refresh, unregister_current_hotkey,
-    CLIPBOARD_HOTKEY_WINDOW, HOTKEY_EVENT, HOTKEY_ID, HOTKEY_REFRESH_MESSAGE,
-};
+use super::hotkey::{request_hotkey_refresh, HOTKEY_EVENT};
 use super::store::{
-    create_item_id, encode_png, hash_bytes, make_thumbnail, preview_text,
+    create_item_id, encode_png, hash_bytes, make_thumbnail, preview_text, write_history_file,
     PersistedClipboardHistory, MAX_IMAGE_PNG_BYTES,
 };
 use super::{
     current_unix_millis, service, ClipboardHistoryImage, ClipboardHistoryItem,
     ClipboardHistoryItemKind, ClipboardHistoryService, ClipboardHistorySettings,
-    ClipboardHistorySnapshot, ClipboardHistoryState, HISTORY_CHANGED_EVENT, MAIN_WINDOW_LABEL,
+    ClipboardHistorySnapshot, ClipboardHistoryState, HISTORY_CHANGED_EVENT,
     MAX_NOTE_CHARACTERS, SHORT_DUPLICATE_WINDOW_MS,
 };
-use crate::win32::{
-    self,
-    message_window::{self, WindowMessages},
-};
-
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
+use crate::win32;
 
 const CLIPBOARD_WRITE_RETRY_ATTEMPTS: usize = 8;
 
 const CLIPBOARD_WRITE_RETRY_DELAY: Duration = Duration::from_millis(35);
 
-static CLIPBOARD_NOTIFY_TX: OnceLock<Mutex<Option<SyncSender<()>>>> = OnceLock::new();
+/// Short-lived codes should be pasteable without becoming persistent history items.
+pub(crate) fn copy_transient_text(text: &str) -> Result<(), String> {
+    if let Ok(service) = service() {
+        // The capture worker uses the same hash and lock; it cannot insert the write
+        // before we mark it as already captured. Preserve the previous hash on failure.
+        let mut state = service.state.lock().map_err(|error| error.to_string())?;
+        write_clipboard_text(text)?;
+        state.last_capture_hash = Some(hash_bytes([b"text:", text.as_bytes()].concat().as_slice()));
+        Ok(())
+    } else {
+        write_clipboard_text(text)
+    }
+}
 
 enum ClipboardCapture {
     Text {
@@ -57,6 +47,11 @@ enum ClipboardCapture {
         width: usize,
         height: usize,
         rgba: Vec<u8>,
+        files: Option<Vec<String>>,
+    },
+    Files {
+        hash: String,
+        paths: Vec<String>,
     },
 }
 
@@ -72,14 +67,20 @@ impl ClipboardHistoryService {
     ) -> Result<ClipboardHistorySnapshot, String> {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
         state.settings = settings.normalized();
-        self.enforce_limit_locked(&mut state);
+        let evicted = self.enforce_limit_locked(&mut state);
         self.persist_locked(&state)?;
         let snapshot = Self::snapshot_locked(&state);
         drop(state);
 
+        self.cleanup_staged_files(&evicted);
         self.emit_changed();
         request_hotkey_refresh();
+        super::listener::wake_polling();
         Ok(snapshot)
+    }
+
+    pub(super) fn is_enabled(&self) -> bool {
+        self.state.lock().is_ok_and(|state| state.settings.enabled)
     }
 
     pub(super) fn copy_item(&self, id: &str) -> Result<ClipboardHistorySnapshot, String> {
@@ -94,6 +95,12 @@ impl ClipboardHistoryService {
         };
 
         match item.kind {
+            // Files still on disk go back as files; any that moved fall back to their paths.
+            ClipboardHistoryItemKind::Text if item.files.as_ref().is_some_and(|files| {
+                !files.is_empty() && files.iter().all(|path| std::path::Path::new(path).exists())
+            }) => {
+                write_clipboard_files(item.files.as_deref().unwrap_or_default())?;
+            }
             ClipboardHistoryItemKind::Text => {
                 let text = item
                     .text
@@ -109,7 +116,19 @@ impl ClipboardHistoryService {
                 let rgba = image::open(&image.original_path)
                     .map_err(|error| format!("Failed to load clipboard image: {error}"))?
                     .to_rgba8();
-                write_clipboard_image(rgba.width() as usize, rgba.height() as usize, &rgba)?;
+                let files = item.files.as_deref().filter(|files| {
+                    image_file_list_is_valid(files)
+                });
+                if let Some(files) = files {
+                    write_clipboard_image_with_files(
+                        rgba.width() as usize,
+                        rgba.height() as usize,
+                        &rgba,
+                        files,
+                    )?;
+                } else {
+                    write_clipboard_image(rgba.width() as usize, rgba.height() as usize, &rgba)?;
+                }
             }
         }
 
@@ -170,33 +189,107 @@ impl ClipboardHistoryService {
 
     pub(super) fn delete_item(&self, id: &str) -> Result<ClipboardHistorySnapshot, String> {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
+        let mut removed_paths = Vec::new();
         if let Some(index) = state.items.iter().position(|item| item.id == id) {
+            // Files go only once the history no longer lists the item, as in delete_items.
             let item = state.items.remove(index);
+            if let Err(error) = self.persist_locked(&state) {
+                state.items.insert(index, item);
+                return Err(error);
+            }
             self.remove_item_files(&item);
-            self.persist_locked(&state)?;
+            if let Some(files) = item.files {
+                removed_paths.extend(files);
+            }
         }
         let snapshot = Self::snapshot_locked(&state);
         drop(state);
 
+        self.cleanup_staged_files(&removed_paths);
         self.emit_changed();
         Ok(snapshot)
     }
 
     pub(super) fn clear(&self) -> Result<ClipboardHistorySnapshot, String> {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
-        for item in state.items.iter().filter(|item| !item.favorite) {
-            self.remove_item_files(item);
+        // Files go only once the history no longer lists the items, as in delete_items.
+        let original = std::mem::take(&mut state.items);
+        let (kept, removed): (Vec<_>, Vec<_>) = original.iter().cloned().partition(|item| item.favorite);
+        state.items = kept;
+        if let Err(error) = self.persist_locked(&state) {
+            state.items = original;
+            return Err(error);
         }
-        state.items.retain(|item| item.favorite);
-        self.persist_locked(&state)?;
+        let mut removed_paths = Vec::new();
+        for item in &removed {
+            self.remove_item_files(item);
+            if let Some(files) = &item.files {
+                removed_paths.extend(files.iter().cloned());
+            }
+        }
         let snapshot = Self::snapshot_locked(&state);
         drop(state);
 
+        self.cleanup_staged_files(&removed_paths);
         self.emit_changed();
         Ok(snapshot)
     }
 
-    fn capture_current_clipboard(&self) {
+    pub(super) fn delete_items(&self, ids: &[String]) -> Result<ClipboardHistorySnapshot, String> {
+        let mut state = self.state.lock().map_err(|error| error.to_string())?;
+        let original_order: Vec<String> = state.items.iter().map(|item| item.id.clone()).collect();
+        let removed = super::selection::take_selected(&mut state.items, ids);
+        if removed.is_empty() {
+            return Ok(Self::snapshot_locked(&state));
+        }
+        if let Err(error) = self.persist_locked(&state) {
+            state.items.extend(removed);
+            state.items.sort_by_key(|item| original_order.iter().position(|id| id == &item.id));
+            return Err(error);
+        }
+        let mut removed_paths = Vec::new();
+        for item in removed {
+            self.remove_item_files(&item);
+            if let Some(files) = item.files {
+                removed_paths.extend(files);
+            }
+        }
+        let snapshot = Self::snapshot_locked(&state);
+        drop(state);
+        self.cleanup_staged_files(&removed_paths);
+        self.emit_changed();
+        Ok(snapshot)
+    }
+    pub(super) fn drag_paths(&self, id: &str) -> Result<Vec<String>, String> {
+        let state = self.state.lock().map_err(|error| error.to_string())?;
+        super::image_access::drag_paths_for(&self.image_dir(), &state.items, id)
+    }
+    pub(super) fn read_image(&self, id: &str) -> Result<String, String> {
+        let path = self.image_field(id, |image| image.original_path.clone())?;
+        super::image_access::read_image(&self.image_dir(), &path)
+    }
+    /// The list's thumbnail, read on demand; one older history kept inline is returned as is.
+    pub(super) fn read_thumbnail(&self, id: &str) -> Result<String, String> {
+        let (path, inline) = self.image_field(id, |image| (image.thumbnail_path.clone(), image.thumbnail_data_url.clone()))?;
+        match inline {
+            Some(data_url) => Ok(data_url),
+            None => super::image_access::read_image(&self.image_dir(), &path),
+        }
+    }
+
+    fn image_field<T>(&self, id: &str, field: impl FnOnce(&ClipboardHistoryImage) -> T) -> Result<T, String> {
+        let state = self.state.lock().map_err(|error| error.to_string())?;
+        state.items.iter().find(|item| item.id == id).and_then(|item| item.image.as_ref())
+            .map(field)
+            .ok_or_else(|| "Clipboard image was not found.".to_string())
+    }
+
+    pub(super) fn persist(&self) -> Result<(), String> {
+        let state = self.state.lock().map_err(|error| error.to_string())?;
+        self.persist_locked(&state)
+    }
+
+    pub(super) fn capture_current_clipboard(&self) {
         let settings = match self.state.lock() {
             Ok(state) => state.settings.clone(),
             Err(error) => {
@@ -222,7 +315,6 @@ impl ClipboardHistoryService {
             eprintln!("failed to store clipboard history item: {error}");
         }
     }
-
     fn insert_capture(&self, capture: ClipboardCapture) -> Result<(), String> {
         let now = current_unix_millis();
         let hash = capture.hash().to_string();
@@ -250,7 +342,6 @@ impl ClipboardHistoryService {
             self.emit_changed();
             return Ok(());
         }
-
         let item = match capture {
             ClipboardCapture::Text {
                 hash,
@@ -267,14 +358,32 @@ impl ClipboardHistoryService {
                 preview,
                 text: Some(text),
                 image: None,
+                files: None,
+            },
+            ClipboardCapture::Files { hash, paths } => ClipboardHistoryItem {
+                id: create_item_id(now, &hash),
+                kind: ClipboardHistoryItemKind::Text,
+                hash,
+                created_at: now,
+                copied_at: now,
+                favorite: false,
+                note: String::new(),
+                preview: files_preview(&paths),
+                text: Some(paths.join("
+")),
+                image: None,
+                files: Some(paths),
             },
             ClipboardCapture::Image {
                 hash,
                 width,
                 height,
                 rgba,
+                files,
             } => {
-                let image = self.persist_image(&hash, width, height, rgba)?;
+                let pixels = RgbaImage::from_raw(width as u32, height as u32, rgba)
+                    .ok_or_else(|| "Clipboard image data is invalid.".to_string())?;
+                let image = self.persist_image(&hash, &pixels)?;
                 ClipboardHistoryItem {
                     id: create_item_id(now, &hash),
                     kind: ClipboardHistoryItemKind::Image,
@@ -283,42 +392,39 @@ impl ClipboardHistoryService {
                     copied_at: now,
                     favorite: false,
                     note: String::new(),
-                    preview: format!("{width} x {height} image"),
+                    preview: format!("{width} × {height}"),
                     text: None,
                     image: Some(image),
+                    files,
                 }
             }
         };
-
         state.items.insert(0, item);
-        self.enforce_limit_locked(&mut state);
+        let evicted = self.enforce_limit_locked(&mut state);
         self.persist_locked(&state)?;
         drop(state);
 
+        self.cleanup_staged_files(&evicted);
         self.emit_changed();
         Ok(())
     }
-
     fn persist_image(
         &self,
         hash: &str,
-        width: usize,
-        height: usize,
-        rgba: Vec<u8>,
+        pixels: &RgbaImage,
     ) -> Result<ClipboardHistoryImage, String> {
-        let rgba_image = RgbaImage::from_raw(width as u32, height as u32, rgba)
-            .ok_or_else(|| "Clipboard image data is invalid.".to_string())?;
-        let original_bytes = encode_png(&rgba_image)?;
+        let original_bytes = encode_png(pixels)?;
 
         if original_bytes.len() > MAX_IMAGE_PNG_BYTES {
             return Err("Clipboard image is larger than the history limit.".to_string());
         }
 
-        let thumbnail = make_thumbnail(&rgba_image);
+        let thumbnail = make_thumbnail(pixels);
         let thumbnail_bytes = encode_png(&thumbnail)?;
         let safe_hash = hash.chars().take(24).collect::<String>();
-        let original_path = self.image_dir.join(format!("{safe_hash}.png"));
-        let thumbnail_path = self.image_dir.join(format!("{safe_hash}-thumb.png"));
+        let image_dir = self.image_dir();
+        let original_path = image_dir.join(format!("{safe_hash}.png"));
+        let thumbnail_path = image_dir.join(format!("{safe_hash}-thumb.png"));
 
         fs::write(&original_path, &original_bytes)
             .map_err(|error| format!("Failed to write clipboard image: {error}"))?;
@@ -326,19 +432,17 @@ impl ClipboardHistoryService {
             .map_err(|error| format!("Failed to write clipboard image thumbnail: {error}"))?;
 
         Ok(ClipboardHistoryImage {
-            width,
-            height,
+            width: pixels.width() as usize,
+            height: pixels.height() as usize,
             byte_size: original_bytes.len() as u64,
             original_path: original_path.to_string_lossy().to_string(),
             thumbnail_path: thumbnail_path.to_string_lossy().to_string(),
-            thumbnail_data_url: Some(format!(
-                "data:image/png;base64,{}",
-                general_purpose::STANDARD.encode(thumbnail_bytes)
-            )),
+            thumbnail_data_url: None,
         })
     }
 
-    fn enforce_limit_locked(&self, state: &mut ClipboardHistoryState) {
+    fn enforce_limit_locked(&self, state: &mut ClipboardHistoryState) -> Vec<String> {
+        let mut evicted_paths = Vec::new();
         while state.items.len() > state.settings.max_items {
             let removal_index = state
                 .items
@@ -351,6 +455,21 @@ impl ClipboardHistoryService {
 
             let item = state.items.remove(removal_index);
             self.remove_item_files(&item);
+            if let Some(files) = item.files {
+                evicted_paths.extend(files);
+            }
+        }
+        evicted_paths
+    }
+
+    /// Called after releasing `self.state`: deletes staged screen recordings only if neither the
+    /// file shelf, clipboard history, nor the live Windows clipboard still references them.
+    fn cleanup_staged_files(&self, paths: &[String]) {
+        for path in paths {
+            crate::screenshot::recording::cache::remove_staged_if_unreferenced(
+                &self.app,
+                Path::new(path),
+            );
         }
     }
 
@@ -361,14 +480,18 @@ impl ClipboardHistoryService {
         };
         let content = serde_json::to_string_pretty(&history)
             .map_err(|error| format!("Failed to serialize clipboard history: {error}"))?;
-        fs::write(&self.history_path, content)
+        write_history_file(&self.history_path(), &content)
             .map_err(|error| format!("Failed to write clipboard history: {error}"))
     }
 
     fn remove_item_files(&self, item: &ClipboardHistoryItem) {
         if let Some(image) = &item.image {
-            let _ = fs::remove_file(&image.original_path);
-            let _ = fs::remove_file(&image.thumbnail_path);
+            let image_dir = self.image_dir();
+            for path in [&image.original_path, &image.thumbnail_path] {
+                if let Ok(path) = super::image_access::managed_path(&image_dir, path) {
+                    let _ = fs::remove_file(path);
+                }
+            }
         }
     }
 
@@ -384,12 +507,8 @@ impl ClipboardHistoryService {
         let _ = self.app.emit(HISTORY_CHANGED_EVENT, ());
     }
 
-    fn emit_shortcut(&self) {
-        if let Some(window) = self.app.get_webview_window(MAIN_WINDOW_LABEL) {
-            let _ = window.show();
-            crate::island::focus::focus_island_for_shortcut(&window);
-        }
-
+    pub(super) fn emit_shortcut(&self) {
+        // Only the main frontend routes this event, using its saved presentation setting.
         let _ = self.app.emit(HOTKEY_EVENT, ());
     }
 }
@@ -397,13 +516,25 @@ impl ClipboardHistoryService {
 impl ClipboardCapture {
     fn hash(&self) -> &str {
         match self {
-            Self::Text { hash, .. } | Self::Image { hash, .. } => hash,
+            Self::Text { hash, .. } | Self::Image { hash, .. } | Self::Files { hash, .. } => hash,
         }
     }
 }
 
 fn read_clipboard_capture(capture_images: bool) -> Result<Option<ClipboardCapture>, String> {
     let mut clipboard = Clipboard::new().map_err(|error| error.to_string())?;
+
+    // Files first: Explorer puts only CF_HDROP, but some programs add paths alongside image data.
+    if let Ok(files) = clipboard.get().file_list() {
+        let paths: Vec<String> = files.iter().map(|path| path.to_string_lossy().to_string()).filter(|path| !path.is_empty()).collect();
+        if !paths.is_empty() {
+            if let Some(capture) = capture_image_files(&mut clipboard, &paths, capture_images) {
+                return Ok(Some(capture));
+            }
+            let hash = hash_file_paths(&paths);
+            return Ok(Some(ClipboardCapture::Files { hash, paths }));
+        }
+    }
 
     if let Ok(text) = clipboard.get_text() {
         if !text.trim().is_empty() {
@@ -417,7 +548,7 @@ fn read_clipboard_capture(capture_images: bool) -> Result<Option<ClipboardCaptur
     }
 
     if capture_images {
-        if let Ok(image) = clipboard.get_image() {
+        if let Some(image) = clipboard.get_image().ok().or_else(win32::clipboard::read_bitmap) {
             let mut hash_input = Vec::with_capacity(16 + image.bytes.len());
             hash_input.extend_from_slice(&image.width.to_le_bytes());
             hash_input.extend_from_slice(&image.height.to_le_bytes());
@@ -429,11 +560,68 @@ fn read_clipboard_capture(capture_images: bool) -> Result<Option<ClipboardCaptur
                 width: image.width,
                 height: image.height,
                 rgba: image.bytes.into_owned(),
+                files: None,
             }));
         }
     }
 
     Ok(None)
+}
+
+const IMAGE_FILE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+fn hash_file_paths(paths: &[String]) -> String {
+    hash_bytes([b"files:", paths.join("\r\n").as_bytes()].concat().as_slice())
+}
+
+/// A file-list capture is shown as an image only when it is one bounded image file: several
+/// files would show one picture for all of them, so they stay a file item.
+fn image_file_list_is_valid(paths: &[String]) -> bool {
+    paths.len() == 1
+        && paths.iter().all(|path| {
+            let path = Path::new(path);
+            let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+                return false;
+            };
+            let is_image_extension = IMAGE_FILE_EXTENSIONS
+                .iter()
+                .any(|allowed| extension.eq_ignore_ascii_case(allowed));
+            is_image_extension
+                && fs::metadata(path).is_ok_and(|metadata| {
+                    metadata.is_file() && metadata.len() <= MAX_IMAGE_PNG_BYTES as u64
+                })
+        })
+}
+
+fn capture_image_files(
+    clipboard: &mut Clipboard,
+    paths: &[String],
+    capture_images: bool,
+) -> Option<ClipboardCapture> {
+    if !capture_images || !image_file_list_is_valid(paths) {
+        return None;
+    }
+
+    let image = clipboard
+        .get()
+        .image()
+        .ok()
+        .map(|image| (image.width, image.height, image.bytes.into_owned()))
+        .or_else(|| load_image_file(paths.first()?));
+    let (width, height, rgba) = image?;
+
+    Some(ClipboardCapture::Image {
+        hash: hash_file_paths(paths),
+        width,
+        height,
+        rgba,
+        files: Some(paths.to_vec()),
+    })
+}
+
+fn load_image_file(path: &str) -> Option<(usize, usize, Vec<u8>)> {
+    let image = ImageReader::open(path).ok()?.decode().ok()?.to_rgba8();
+    Some((image.width() as usize, image.height() as usize, image.into_raw()))
 }
 
 fn write_clipboard_text(text: &str) -> Result<(), String> {
@@ -443,6 +631,27 @@ fn write_clipboard_text(text: &str) -> Result<(), String> {
             .set_text(text.to_owned())
             .map_err(|error| format!("Failed to set clipboard text: {error}"))
     })
+}
+
+fn write_clipboard_files(paths: &[String]) -> Result<(), String> {
+    let paths: Vec<std::path::PathBuf> = paths.iter().map(std::path::PathBuf::from).collect();
+    retry_clipboard_write("set clipboard files", || {
+        Clipboard::new()
+            .map_err(|error| format!("Failed to open clipboard: {error}"))?
+            .set()
+            .file_list(&paths)
+            .map_err(|error| format!("Failed to set clipboard files: {error}"))
+    })
+}
+
+/// "report.docx", or "report.docx and 2 more" in the language-neutral form the row shows
+/// next to its file icon: names only, as the full paths stay searchable in `text`.
+fn files_preview(paths: &[String]) -> String {
+    let names: Vec<String> = paths
+        .iter()
+        .map(|path| std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |name| name.to_string_lossy().to_string()))
+        .collect();
+    preview_text(&names.join(", "))
 }
 
 fn write_clipboard_image(width: usize, height: usize, image: &RgbaImage) -> Result<(), String> {
@@ -455,6 +664,29 @@ fn write_clipboard_image(width: usize, height: usize, image: &RgbaImage) -> Resu
                 bytes: Cow::Owned(image.as_raw().clone()),
             })
             .map_err(|error| format!("Failed to set clipboard image: {error}"))
+    })
+}
+
+fn write_clipboard_image_with_files(
+    width: usize,
+    height: usize,
+    image: &RgbaImage,
+    files: &[String],
+) -> Result<(), String> {
+    retry_clipboard_write("set clipboard image and files", || {
+        Clipboard::new()
+            .map_err(|error| format!("Failed to open clipboard: {error}"))?
+            .set_image(ImageData {
+                width,
+                height,
+                bytes: Cow::Owned(image.as_raw().clone()),
+            })
+            .map_err(|error| format!("Failed to set clipboard image: {error}"))?;
+
+        let _clipboard = clipboard_win::Clipboard::new_attempts(10)
+            .map_err(|error| format!("Failed to open clipboard for files: {error}"))?;
+        clipboard_win::raw::set_file_list(files)
+            .map_err(|error| format!("Failed to set clipboard files: {error}"))
     })
 }
 
@@ -483,96 +715,6 @@ fn retry_clipboard_write(
     ))
 }
 
-pub(super) fn start_workers() {
-    // Clipboard reads can block while another process owns the clipboard. Keep at most one
-    // pending read so a busy clipboard cannot build an unbounded backlog of work.
-    let (tx, rx) = mpsc::sync_channel::<()>(1);
-    let _ = CLIPBOARD_NOTIFY_TX.set(Mutex::new(Some(tx)));
-
-    thread::spawn(move || {
-        while rx.recv().is_ok() {
-            if let Ok(service) = service() {
-                service.capture_current_clipboard();
-            }
-        }
-    });
-
-    thread::spawn(|| {
-        if let Err(error) = run_windows_clipboard_listener() {
-            eprintln!("clipboard listener fell back to polling only: {error}");
-
-            loop {
-                thread::sleep(POLL_INTERVAL);
-                notify_clipboard_changed();
-            }
-        }
-    });
-}
-
-pub(super) fn notify_clipboard_changed() {
-    if let Some(sender) = CLIPBOARD_NOTIFY_TX
-        .get()
-        .and_then(|sender| sender.lock().ok())
-        .and_then(|sender| sender.as_ref().cloned())
-    {
-        let _ = sender.try_send(());
-    }
-}
-
-fn run_windows_clipboard_listener() -> Result<(), String> {
-    let class_name = "FocuSDClipboardHistoryListener";
-    let instance = message_window::module_instance().map_err(|error| error.to_string())?;
-
-    if message_window::register_class::<ClipboardWindow>(instance, class_name).is_err() {
-        return Err("Failed to register clipboard listener window class.".to_string());
-    }
-
-    let hwnd = message_window::create_message_only_window(
-        instance,
-        class_name,
-        "FocuSD Clipboard History Listener",
-    )
-    .map_err(|error| error.to_string())?;
-
-    win32::clipboard::add_format_listener(hwnd).map_err(|error| error.to_string())?;
-    if let Some(window) = CLIPBOARD_HOTKEY_WINDOW.get() {
-        if let Ok(mut stored_window) = window.lock() {
-            *stored_window = Some(hwnd.0 as isize);
-        }
-    } else {
-        let _ = CLIPBOARD_HOTKEY_WINDOW.set(Mutex::new(Some(hwnd.0 as isize)));
-    }
-    refresh_registered_hotkey(hwnd);
-
-    message_window::run_message_loop();
-
-    unregister_current_hotkey(hwnd);
-    let _ = win32::clipboard::remove_format_listener(hwnd);
-
-    Ok(())
-}
-
-struct ClipboardWindow;
-
-impl WindowMessages for ClipboardWindow {
-    fn handle(hwnd: HWND, message: u32, wparam: WPARAM, _: LPARAM) -> Option<LRESULT> {
-        if message == WM_CLIPBOARDUPDATE {
-            notify_clipboard_changed();
-            return Some(LRESULT(0));
-        }
-
-        if message == WM_HOTKEY && wparam.0 == HOTKEY_ID as usize {
-            if let Ok(service) = service() {
-                service.emit_shortcut();
-            }
-            return Some(LRESULT(0));
-        }
-
-        if message == HOTKEY_REFRESH_MESSAGE {
-            refresh_registered_hotkey(hwnd);
-            return Some(LRESULT(0));
-        }
-
-        None
-    }
-}
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod tests;

@@ -1,18 +1,31 @@
+import { useState } from "react";
+import { useTodoDrag } from "./useTodoDrag";
+import { useTodoReorderMotion } from "./useTodoReorderMotion";
 import { Plus } from "lucide-react";
 import { useTranslation } from "../../i18n";
 import { TodoDatePicker } from "./TodoDatePicker";
 import { TodoListItem } from "./TodoListItem";
 import type { TodoItem } from "./types";
+import type { TodoDuration, TodoDurations, TodoTimer } from "./timer";
 import { useTodoNotebookEditing } from "./useTodoNotebookEditing";
+import { useTodoListHeight } from "./useTodoListHeight";
 
 export function TodoNotebookTasks({
   displayedTodos,
-  isTodayMode,
-  isReviewMode,
   draft,
   draftDate,
   currentDate,
   activeTodoId,
+  activeTodoIds,
+  timer,
+  timers,
+  durations,
+  onDurationChange,
+  todoTimerEnabled = false,
+  timerReminder = false,
+  scheduledReminders = false,
+  reminderTitles = [],
+  onListHeightChange,
   enableTodoReorder,
   scrollStartRows,
   onDraftChange,
@@ -25,95 +38,104 @@ export function TodoNotebookTasks({
   onReorderTodo,
 }: {
   displayedTodos: TodoItem[];
-  isTodayMode: boolean;
-  isReviewMode: boolean;
   draft: string;
   draftDate: string | null;
   currentDate: string;
   activeTodoId: string | null;
+  activeTodoIds?: string[];
+  timer?: TodoTimer | null;
+  timers?: TodoTimer[];
+  durations?: TodoDurations;
+  onDurationChange?: (id: string, minutes: number) => void;
+  todoTimerEnabled?: boolean;
+  /** The setter also asks how long before the end to remind (todoTimerReminder). */
+  timerReminder?: boolean;
+  scheduledReminders?: boolean;
+  reminderTitles?: string[];
+  onListHeightChange?: (height: number) => void;
   enableTodoReorder: boolean;
   scrollStartRows: number;
   onDraftChange: (value: string) => void;
   onDraftDateChange: (date: string | null) => void;
-  onAddTodo: () => void;
+  onAddTodo: (time?: string) => void;
   onToggleTodo: (id: string) => void;
   onUpdateTodo: (id: string, title: string) => void;
-  onStartTodo: (id: string) => void;
+  onStartTodo: (id: string, duration?: TodoDuration, remindMinutes?: number) => void;
   onDeleteTodo: (id: string) => void;
-  onReorderTodo: (sourceId: string, targetId: string) => void;
+  onReorderTodo: (sourceId: string, index: number) => void;
 }) {
   const t = useTranslation();
-  const canReorderTodos = isTodayMode && enableTodoReorder;
+  const [time, setTime] = useState("");
+  const listRef = useTodoListHeight(displayedTodos, onListHeightChange);
+  const canReorderTodos = enableTodoReorder;
   const listClassName = [
     "todo-list",
     displayedTodos.length > scrollStartRows ? "todo-list--scroll" : "",
   ]
     .filter(Boolean)
     .join(" ");
-  const inputPlaceholder =
-    isTodayMode
-      ? t.notebook.addTaskFor(draftDate && draftDate > currentDate ? draftDate : currentDate)
-      : t.notebook.reviewTodos;
+  const inputPlaceholder = t.notebook.addTaskFor(draftDate && draftDate > currentDate ? draftDate : currentDate);
   const {
     editingTodoId,
     todoTitleDraft,
     setTodoTitleDraft,
-    draggedTodoId,
-    dragOverTodoId,
-    startTodoTitleEdit,
-    commitTodoTitleEdit,
-    cancelTodoTitleEdit,
-    startTodoDrag,
-    moveTodoDrag,
-    finishTodoDrag,
-    cancelTodoDrag,
-  } = useTodoNotebookEditing(
-    isTodayMode,
-    canReorderTodos,
-    onUpdateTodo,
-    onReorderTodo,
-  );
+    startTodoTitleEdit, commitTodoTitleEdit, cancelTodoTitleEdit,
+  } = useTodoNotebookEditing(true, onUpdateTodo);
+  const {
+    previewOrder, draggedTodoId, startTodoDrag,
+  } = useTodoDrag(listRef, displayedTodos, canReorderTodos, editingTodoId, onReorderTodo);
+  const orderedTodos = previewOrder
+    ? previewOrder.flatMap((id) => displayedTodos.filter((todo) => todo.id === id))
+    : displayedTodos;
+  useTodoReorderMotion(listRef, orderedTodos, draggedTodoId);
+
 
   return (
     <>
       <form
-        className={`todo-form${isTodayMode ? " todo-form--dated" : ""}`}
+        className="todo-form todo-form--dated"
         onSubmit={(event) => {
           event.preventDefault();
-          if (isTodayMode) {
-            onAddTodo();
-          }
+          onAddTodo(scheduledReminders ? time : undefined);
+          setTime("");
         }}
       >
-        <Plus size={16} strokeWidth={2.2} aria-hidden="true" />
+        <button type="submit" className="todo-form__submit" aria-label={t.notebook.addTodo}>
+          <Plus size={16} strokeWidth={2.2} aria-hidden="true" />
+        </button>
         <input
           value={draft}
-          disabled={!isTodayMode}
           placeholder={inputPlaceholder}
           aria-label={t.notebook.addTaskHint}
           onChange={(event) => onDraftChange(event.currentTarget.value)}
         />
-        {isTodayMode && (
-          <TodoDatePicker value={draftDate} today={currentDate} disabled={false} onChange={onDraftDateChange} />
-        )}
+        <TodoDatePicker value={draftDate} today={currentDate} disabled={false} onChange={onDraftDateChange} />
+        {scheduledReminders && <input type="time" className="todo-reminder-time"
+          aria-label={t.notebook.reminderTime} title={t.notebook.reminderTime}
+          value={time} onChange={(event) => setTime(event.currentTarget.value)} />}
       </form>
-      <div className={listClassName} role="list">
+      {scheduledReminders && reminderTitles.length > 0 && <div className="todo-reminder-banner" role="status">
+        {t.notebook.reminderDue(reminderTitles.join(t.localeTag.startsWith("zh") || t.localeTag.startsWith("ja") ? "、" : ", "))}
+      </div>}
+      <div ref={listRef} className={listClassName} role="list">
         {displayedTodos.length === 0 ? (
           <div className="todo-empty">
-            {isReviewMode ? t.todo.emptyReview : t.todo.empty}
+            {t.todo.empty}
           </div>
         ) : (
-          displayedTodos.map((todo) => (
+          orderedTodos.map((todo) => (
             <TodoListItem
               key={todo.id}
               todo={todo}
-              isTodayMode={isTodayMode}
-              isActive={
-                isTodayMode && todo.id === activeTodoId && !todo.completed
-              }
+              isTodayMode
+              isActive={(activeTodoIds ? activeTodoIds.includes(todo.id) : todo.id === activeTodoId) && !todo.completed}
+              timer={timers?.find((round) => round.todoId === todo.id) ?? (timer?.todoId === todo.id ? timer : null)}
+              durations={durations}
+              onDurationChange={onDurationChange}
+              todoTimerEnabled={todoTimerEnabled}
+              timerReminder={timerReminder}
               canReorder={canReorderTodos}
               isDragging={draggedTodoId === todo.id}
-              isDragOver={dragOverTodoId === todo.id}
               isEditing={editingTodoId === todo.id}
               titleDraft={todoTitleDraft}
               onTitleDraftChange={setTodoTitleDraft}
@@ -124,9 +146,6 @@ export function TodoNotebookTasks({
               onStart={onStartTodo}
               onDelete={onDeleteTodo}
               onDragStart={startTodoDrag}
-              onDragMove={moveTodoDrag}
-              onDragEnd={finishTodoDrag}
-              onDragCancel={cancelTodoDrag}
             />
           ))
         )}

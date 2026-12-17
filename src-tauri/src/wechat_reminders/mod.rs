@@ -1,24 +1,63 @@
-//! WeChat reminders: watches WeChat's tray flash and restores its window on request.
+//! WeChat reminders and optional chat previews from its accessible conversation list.
 
-mod content;
+mod accessibility;
+mod conversations;
+mod launch;
+mod preview_reader;
+mod qt_accessibility_pattern;
 mod source;
 
 #[cfg(test)]
 mod tests;
 
+use crate::win32;
+use conversations::ChatPreview;
+use preview_reader::{PreviewReader, ReadOutcome};
 use serde::Serialize;
-use source::{installed_executable, ReminderListener, ReminderSignal};
+use launch::restore_wechat;
+use source::{ProcessIdentity, ReminderListener, ReminderSignal};
+#[cfg(test)]
+use source::{existing_wechat_windows, preferred_window, resolve_executable};
+#[cfg(test)]
+use windows::Win32::Foundation::HWND;
 use std::{
-    sync::{mpsc, Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex, OnceLock,
+    },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager};
-use windows::Win32::Foundation::HWND;
-
-use crate::win32;
 
 static SERVICE: OnceLock<Arc<ReminderService>> = OnceLock::new();
+const MAIN_WINDOW_LABEL: &str = "main";
+const REMINDER_EVENT: &str = "wechat-reminder-changed";
+const MAX_PREVIEWS: usize = 20;
+const FLASH_QUIET_MS: u64 = 4_000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum PreviewStatus {
+    #[default]
+    Off,
+    Waiting,
+    Ready,
+    Tray,
+    Unsupported,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MessagePreview {
+    id: String,
+    received_at: u64,
+    #[serde(flatten)]
+    chat: ChatPreview,
+    #[serde(skip)]
+    process: ProcessIdentity,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,13 +67,11 @@ pub struct ReminderSnapshot {
     status: String,
     pending: bool,
     last_attention_at: Option<u64>,
-    /// The sender of the most recent unread conversation, read from WeChat's
-    /// window when a flash is caught. `None` until the first message is seen, or
-    /// when UI Automation cannot read the window.
-    last_sender: Option<String>,
-    /// The latest message text of that conversation; `None` alongside `last_sender`.
-    last_message: Option<String>,
     error: Option<String>,
+    preview_enabled: bool,
+    preview_status: PreviewStatus,
+    hide_minimized_taskbar: bool,
+    messages: Vec<MessagePreview>,
 }
 
 impl Default for ReminderSnapshot {
@@ -45,9 +82,11 @@ impl Default for ReminderSnapshot {
             status: "disabled".into(),
             pending: false,
             last_attention_at: None,
-            last_sender: None,
-            last_message: None,
             error: None,
+            preview_enabled: false,
+            preview_status: PreviewStatus::Off,
+            hide_minimized_taskbar: false,
+            messages: Vec::new(),
         }
     }
 }
@@ -56,20 +95,125 @@ impl Default for ReminderSnapshot {
 struct ReminderState {
     snapshot: ReminderSnapshot,
     generation: u64,
+    last_signal_at: Option<u64>,
 }
 
 impl ReminderState {
+    fn clear(&mut self) {
+        self.snapshot.pending = false;
+        self.snapshot.messages.clear();
+        self.snapshot.revision += 1;
+    }
+
+    /// Removes every preview of the conversation `message_id` belongs to (the same
+    /// chat appears once per reminder) and keeps the other conversations. When the
+    /// newest reminder was that chat's, the reminder counts as seen too, so no
+    /// content-free "new reminder" card takes its place.
+    fn dismiss_conversation(&mut self, message_id: &str) -> bool {
+        let Some(key) = self
+            .snapshot
+            .messages
+            .iter()
+            .find(|message| message.id == message_id)
+            .map(|message| message.chat.key.clone())
+        else {
+            return false;
+        };
+        let newest = self.snapshot.last_attention_at;
+        let mut newest_removed = false;
+        self.snapshot.messages.retain(|message| {
+            let same = message.chat.key == key;
+            newest_removed |= same && Some(message.received_at) == newest;
+            !same
+        });
+        if newest_removed || self.snapshot.messages.is_empty() {
+            self.snapshot.pending = false;
+        }
+        self.snapshot.revision += 1;
+        true
+    }
+
     fn set_enabled(&mut self, enabled: bool) -> bool {
         if self.snapshot.enabled == enabled {
             return false;
         }
         self.generation += 1;
+        self.last_signal_at = None;
         self.snapshot = ReminderSnapshot {
             revision: self.snapshot.revision + 1,
             enabled,
             status: if enabled { "waiting" } else { "disabled" }.into(),
+            preview_enabled: self.snapshot.preview_enabled,
+            hide_minimized_taskbar: self.snapshot.hide_minimized_taskbar,
+            preview_status: if enabled && self.snapshot.preview_enabled {
+                PreviewStatus::Waiting
+            } else {
+                PreviewStatus::Off
+            },
             ..Default::default()
         };
+        true
+    }
+
+    fn set_preview_enabled(&mut self, enabled: bool) -> bool {
+        if self.snapshot.preview_enabled == enabled {
+            return false;
+        }
+        self.generation += 1;
+        self.snapshot.revision += 1;
+        self.snapshot.preview_enabled = enabled;
+        self.snapshot.preview_status = if enabled && self.snapshot.enabled {
+            PreviewStatus::Waiting
+        } else {
+            PreviewStatus::Off
+        };
+        self.snapshot.messages.clear();
+        true
+    }
+
+    fn set_hide_minimized_taskbar(&mut self, hidden: bool) -> bool {
+        if self.snapshot.hide_minimized_taskbar == hidden {
+            return false;
+        }
+        self.snapshot.hide_minimized_taskbar = hidden;
+        self.snapshot.revision += 1;
+        true
+    }
+
+    fn receive_previews(
+        &mut self,
+        generation: u64,
+        process: ProcessIdentity,
+        chats: Vec<ChatPreview>,
+        now: u64,
+    ) -> bool {
+        if !self.snapshot.enabled || !self.snapshot.preview_enabled || self.generation != generation
+        {
+            return false;
+        }
+        let received_at = now.max(
+            self.snapshot
+                .last_attention_at
+                .unwrap_or_default()
+                .saturating_add(1),
+        );
+        let current = chats
+            .into_iter()
+            .enumerate()
+            .map(|(index, chat)| MessagePreview {
+                id: format!("{received_at}-{index}"),
+                received_at,
+                chat,
+                process,
+            });
+        self.snapshot.messages = current
+            .chain(self.snapshot.messages.drain(..))
+            .take(MAX_PREVIEWS)
+            .collect();
+        self.snapshot.pending = true;
+        self.last_signal_at = Some(now);
+        self.snapshot.last_attention_at = Some(received_at);
+        self.snapshot.revision += 1;
         true
     }
 
@@ -78,11 +222,31 @@ impl ReminderState {
             return false;
         }
         match signal {
-            ReminderSignal::Attention if !self.snapshot.pending => {
+            ReminderSignal::Attention => {
+                let repeated = self
+                    .last_signal_at
+                    .replace(now)
+                    .is_some_and(|last| now.saturating_sub(last) < FLASH_QUIET_MS);
+                if self.snapshot.pending && repeated {
+                    return false;
+                }
                 self.snapshot.pending = true;
-                self.snapshot.last_attention_at = Some(now);
+                self.snapshot.last_attention_at = Some(
+                    now.max(
+                        self.snapshot
+                            .last_attention_at
+                            .unwrap_or_default()
+                            .saturating_add(1),
+                    ),
+                );
             }
-            ReminderSignal::Activated if self.snapshot.pending => self.snapshot.pending = false,
+            ReminderSignal::Activated => {
+                self.last_signal_at = None;
+                if !self.snapshot.pending {
+                    return false;
+                }
+                self.snapshot.pending = false;
+            }
             _ => return false,
         }
         self.snapshot.revision += 1;
@@ -94,6 +258,8 @@ struct ReminderService {
     app: AppHandle,
     state: Mutex<ReminderState>,
     wake: mpsc::SyncSender<()>,
+    stopping: AtomicBool,
+    done: Mutex<mpsc::Receiver<()>>,
 }
 
 pub fn init(app: &AppHandle) -> Result<(), String> {
@@ -101,19 +267,36 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let (wake, receiver) = mpsc::sync_channel(1);
+    let (done, finished) = mpsc::channel();
     let service = Arc::new(ReminderService {
         app: app.clone(),
         state: Mutex::new(ReminderState::default()),
         wake,
+        stopping: AtomicBool::new(false),
+        done: Mutex::new(finished),
     });
     let worker = service.clone();
     thread::Builder::new()
         .name("wechat-reminders".into())
-        .spawn(move || monitor(worker, receiver))
+        .spawn(move || {
+            monitor(worker, receiver);
+            let _ = done.send(());
+        })
         .map_err(|error| format!("无法启动微信提醒监听：{error}"))?;
     SERVICE
         .set(service)
         .map_err(|_| "微信提醒服务已启动。".to_string())
+}
+
+pub(crate) fn shutdown() {
+    if let Some(service) = SERVICE.get() {
+        service.stopping.store(true, Ordering::Release);
+        let _ = service.wake.try_send(());
+        if let Ok(done) = service.done.lock() {
+            // A hard kill or blocked provider leaves the recovery marker for the next launch.
+            let _ = done.recv_timeout(Duration::from_secs(2));
+        }
+    }
 }
 
 fn service() -> Result<&'static Arc<ReminderService>, String> {
@@ -123,27 +306,34 @@ fn service() -> Result<&'static Arc<ReminderService>, String> {
 fn publish(service: &ReminderService, snapshot: ReminderSnapshot) {
     let visible = service
         .app
-        .get_webview_window("main")
+        .get_webview_window(MAIN_WINDOW_LABEL)
         .is_some_and(|window| window.is_visible().unwrap_or(false));
-    let payload = serde_json::json!({"snapshot": snapshot, "windowVisible": visible});
+    let mut preferences = snapshot.clone();
+    preferences.messages.clear();
     let _ = service.app.emit_to(
         crate::settings_window::WINDOW_LABEL,
-        "wechat-reminder-changed",
-        payload.clone(),
+        REMINDER_EVENT,
+        serde_json::json!({"snapshot": preferences, "windowVisible": visible}),
     );
-    let _ = service
-        .app
-        .emit_to("main", "wechat-reminder-changed", payload);
+    let _ = service.app.emit_to(
+        MAIN_WINDOW_LABEL,
+        REMINDER_EVENT,
+        serde_json::json!({"snapshot": snapshot, "windowVisible": visible}),
+    );
 }
 
 #[tauri::command]
-pub fn get_wechat_reminder_state() -> Result<ReminderSnapshot, String> {
-    Ok(service()?
+pub fn get_wechat_reminder_state(window: tauri::WebviewWindow) -> Result<ReminderSnapshot, String> {
+    let mut snapshot = service()?
         .state
         .lock()
         .map_err(|_| "微信提醒状态不可用。")?
         .snapshot
-        .clone())
+        .clone();
+    if window.label() != MAIN_WINDOW_LABEL {
+        snapshot.messages.clear();
+    }
+    Ok(snapshot)
 }
 
 pub(crate) fn diagnostic_state() -> Result<serde_json::Value, String> {
@@ -161,11 +351,50 @@ pub(crate) fn diagnostic_state() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-pub fn set_wechat_reminders_enabled(enabled: bool) -> Result<ReminderSnapshot, String> {
+pub fn clear_wechat_reminders() -> Result<ReminderSnapshot, String> {
+    configure(|state| {
+        state.clear();
+        true
+    })
+}
+
+/// Opening one conversation reads all of its previews; the other chats stay.
+#[tauri::command]
+pub fn dismiss_wechat_conversation(message_id: String) -> Result<ReminderSnapshot, String> {
+    configure(|state| state.dismiss_conversation(&message_id))
+}
+
+#[tauri::command]
+pub fn set_wechat_reminders_enabled(
+    enabled: bool,
+    preview_enabled: Option<bool>,
+    hide_minimized_taskbar: Option<bool>,
+) -> Result<ReminderSnapshot, String> {
+    configure(|state| {
+        let enabled_changed = state.set_enabled(enabled);
+        let preview_changed =
+            preview_enabled.is_some_and(|enabled| state.set_preview_enabled(enabled));
+        let taskbar_changed =
+            hide_minimized_taskbar.is_some_and(|hidden| state.set_hide_minimized_taskbar(hidden));
+        enabled_changed || preview_changed || taskbar_changed
+    })
+}
+
+#[tauri::command]
+pub fn set_wechat_message_preview_enabled(enabled: bool) -> Result<ReminderSnapshot, String> {
+    configure(|state| state.set_preview_enabled(enabled))
+}
+
+#[tauri::command]
+pub fn set_wechat_minimized_taskbar_hidden(hidden: bool) -> Result<ReminderSnapshot, String> {
+    configure(|state| state.set_hide_minimized_taskbar(hidden))
+}
+
+fn configure(change: impl FnOnce(&mut ReminderState) -> bool) -> Result<ReminderSnapshot, String> {
     let service = service()?;
     let (snapshot, changed) = {
         let mut state = service.state.lock().map_err(|_| "微信提醒状态不可用。")?;
-        let changed = state.set_enabled(enabled);
+        let changed = change(&mut state);
         (state.snapshot.clone(), changed)
     };
     if changed {
@@ -175,45 +404,25 @@ pub fn set_wechat_reminders_enabled(enabled: bool) -> Result<ReminderSnapshot, S
     Ok(snapshot)
 }
 
-fn signal(service: &ReminderService, generation: u64, event: ReminderSignal, window: Option<HWND>) {
-    let now = SystemTime::now()
+fn now_ms() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_millis() as u64;
+        .as_millis() as u64
+}
+
+fn signal(service: &ReminderService, generation: u64, event: ReminderSignal) {
+    update(service, |state| state.apply(generation, event, now_ms()));
+}
+
+fn update(service: &ReminderService, change: impl FnOnce(&mut ReminderState) -> bool) {
     let snapshot = {
         let Ok(mut state) = service.state.lock() else {
             return;
         };
-        if !state.snapshot.enabled || state.generation != generation {
+        if !change(&mut state) {
             return;
         }
-        // `apply` only reports the pending edge. A second message arriving while
-        // the first is still unread must still refresh the preview text, so the
-        // content read doubles as a "new message" detector here.
-        let changed = state.apply(generation, event, now);
-        let mut refreshed = false;
-        if matches!(event, ReminderSignal::Attention) {
-            if let Some(handle) = window {
-                if let Some((sender, message)) = content::read_latest_message(handle) {
-                    let different = state.snapshot.last_sender.as_deref() != Some(sender.as_str())
-                        || state.snapshot.last_message.as_deref() != Some(message.as_str());
-                    state.snapshot.last_sender = Some(sender);
-                    state.snapshot.last_message = Some(message);
-                    if different {
-                        refreshed = true;
-                        // Restarts the island preview for a genuinely new message.
-                        state.snapshot.last_attention_at = Some(now);
-                    }
-                }
-            }
-        } else if matches!(event, ReminderSignal::Activated) {
-            state.snapshot.last_sender = None;
-            state.snapshot.last_message = None;
-        }
-        if !changed && !refreshed {
-            return;
-        }
-        state.snapshot.revision += 1;
         state.snapshot.clone()
     };
     publish(service, snapshot);
@@ -244,9 +453,25 @@ fn connection(service: &ReminderService, generation: u64, error: Option<String>)
 }
 
 fn monitor(service: Arc<ReminderService>, receiver: mpsc::Receiver<()>) {
-    loop {
-        let (enabled, generation) = match service.state.lock() {
-            Ok(state) => (state.snapshot.enabled, state.generation),
+    // At sign-in WeChat itself is still starting; reading its window and memory then only
+    // adds to the load (docs/archive/investigations/startup-load-and-hangs.md).
+    crate::system::startup::hold_after_autostart(Duration::from_secs(45));
+    let marker = service
+        .app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|path| path.join("wechat-accessibility.json"));
+    if let Some(marker) = marker.as_deref().filter(|path| path.is_file()) {
+        accessibility::recover(marker);
+    }
+    while !service.stopping.load(Ordering::Acquire) {
+        let (enabled, generation, preview_enabled) = match service.state.lock() {
+            Ok(state) => (
+                state.snapshot.enabled,
+                state.generation,
+                state.snapshot.preview_enabled,
+            ),
             Err(_) => return,
         };
         if !enabled {
@@ -255,25 +480,76 @@ fn monitor(service: Arc<ReminderService>, receiver: mpsc::Receiver<()>) {
             }
             continue;
         }
-        let callback_service = service.clone();
-        let listener = installed_executable().and_then(|executable| {
-            ReminderListener::new(executable, move |event, window| {
-                signal(&callback_service, generation, event, window)
-            })
+        let (send_signal, signals) = mpsc::channel();
+        let listener = ReminderListener::new(None, move |event| {
+            if matches!(
+                event,
+                ReminderSignal::Attention
+                    | ReminderSignal::Activated
+                    | ReminderSignal::ActivatedElsewhere
+            ) {
+                let _ = send_signal.send(event);
+            }
         });
         match listener {
             Ok(listener) => {
                 connection(&service, generation, None);
-                loop {
-                    if !service
-                        .state
-                        .lock()
-                        .is_ok_and(|state| state.snapshot.enabled && state.generation == generation)
-                    {
-                        break;
-                    }
+                let still_listening = || {
+                    !service.stopping.load(Ordering::Acquire)
+                        && service.state.lock().is_ok_and(|state| {
+                            state.snapshot.enabled && state.generation == generation
+                        })
+                };
+                let mut reader = preview_enabled.then(|| PreviewReader::new(Instant::now()));
+                while still_listening() {
                     listener.poll();
                     let _ = listener.stats();
+                    for event in signals.try_iter() {
+                        match (&mut reader, event) {
+                            (Some(reader), ReminderSignal::Attention) => {
+                                reader.attention(Instant::now())
+                            }
+                            (Some(reader), ReminderSignal::Activated) => {
+                                reader.focus(true, Instant::now());
+                                signal(&service, generation, event);
+                            }
+                            (Some(reader), ReminderSignal::ActivatedElsewhere) => {
+                                reader.focus(false, Instant::now())
+                            }
+                            _ => signal(&service, generation, event),
+                        }
+                    }
+                    if let Some(reader) = &mut reader {
+                        let hide_minimized_taskbar = service.state.lock().is_ok_and(|state| {
+                            state.generation == generation && state.snapshot.hide_minimized_taskbar
+                        });
+                        let previews = reader.tick(
+                            Instant::now(),
+                            marker.as_deref(),
+                            hide_minimized_taskbar,
+                            still_listening,
+                        );
+                        update(&service, |state| {
+                            if state.generation != generation {
+                                return false;
+                            }
+                            let status_changed = state.snapshot.preview_status != reader.status;
+                            if status_changed {
+                                state.snapshot.preview_status = reader.status;
+                                state.snapshot.revision += 1;
+                            }
+                            let received = match previews {
+                                Some(ReadOutcome::Plain) => {
+                                    state.apply(generation, ReminderSignal::Attention, now_ms())
+                                }
+                                Some(ReadOutcome::Messages(process, chats)) => {
+                                    state.receive_previews(generation, process, chats, now_ms())
+                                }
+                                None => false,
+                            };
+                            status_changed || received
+                        });
+                    }
                     if receiver.recv_timeout(Duration::from_millis(50))
                         == Err(mpsc::RecvTimeoutError::Disconnected)
                     {
@@ -296,102 +572,83 @@ fn monitor(service: Arc<ReminderService>, receiver: mpsc::Receiver<()>) {
 #[tauri::command]
 pub async fn open_wechat() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let executable = installed_executable()?;
-        if activate_existing_wechat(&executable)? {
+        if restore_wechat(None)?.is_some() {
             return Ok(());
         }
-        Err("未找到正在运行的微信窗口，请先打开并登录桌面版微信。".into())
+        launch::launch_installed()
     })
     .await
     .map_err(|error| format!("打开微信的线程失败：{error}"))?
 }
 
-#[derive(Clone, Copy)]
-struct WeChatWindow {
-    handle: HWND,
-    started_at: u64,
-    main_sized: bool,
-    visible: bool,
-}
-
-struct WindowSearch {
-    executable: String,
-    found: Vec<WeChatWindow>,
-    running: bool,
-}
-
-/// Main-sized WeChat windows ordered for activation: the foreground window
-/// first, then a visible one, then the oldest instance. This stops a 多开 setup
-/// from raising the wrong copy of WeChat.
-fn order_wechat_windows(windows: Vec<WeChatWindow>) -> Vec<WeChatWindow> {
-    let foreground = crate::win32::window::foreground_window();
-    let mut ordered: Vec<WeChatWindow> = windows
-        .into_iter()
-        .filter(|window| window.main_sized)
-        .collect();
-    ordered.sort_by_key(|window| (foreground != window.handle, !window.visible, window.started_at));
-    ordered
-}
-
-/// Convenience wrapper kept for the existing unit tests: the first window
-/// `order_wechat_windows` would raise.
-fn preferred_window(windows: &[WeChatWindow]) -> Option<WeChatWindow> {
-    order_wechat_windows(windows.to_vec()).into_iter().next()
-}
-
-fn find_wechat_window(search: &mut WindowSearch, window: HWND) {
-    let process_id = win32::process::window_process_id(window);
-    let Some(path) = win32::process::image_path(process_id) else {
-        return;
-    };
-    if !path.eq_ignore_ascii_case(&search.executable) {
-        return;
-    }
-    let started_at = win32::process_times::start_time(process_id).unwrap_or(u64::MAX);
-    search.running = true;
-    let title = win32::window::window_text(window, 32);
-    if !["微信", "WeChat", "Weixin"].contains(&title.as_str()) {
-        return;
-    }
-    let main_sized = win32::window::normal_position(window).is_some_and(|position| {
-        position.right - position.left >= 500 && position.bottom - position.top >= 300
-    });
-    search.found.push(WeChatWindow {
-        handle: window,
-        started_at,
-        main_sized,
-        visible: win32::window::is_visible(window),
-    });
-}
-
-fn existing_wechat_windows(executable: &std::path::Path) -> Result<WindowSearch, String> {
-    let mut search = WindowSearch {
-        executable: executable.to_string_lossy().into_owned(),
-        found: Vec::new(),
-        running: false,
-    };
-    win32::window::for_each_top_level_window(|window| find_wechat_window(&mut search, window))
-        .map_err(|error| format!("无法查找已运行的微信窗口：{error}"))?;
-    Ok(search)
-}
-
-fn activate_existing_wechat(executable: &std::path::Path) -> Result<bool, String> {
-    let search = existing_wechat_windows(executable)?;
-    if !search.running {
-        return Ok(false);
-    }
-    let candidates = order_wechat_windows(search.found);
-    if candidates.is_empty() {
-        return Err("微信已在运行，但未定位到主窗口，请先从系统托盘打开并登录微信。".into());
-    }
-    // Bring each candidate to the front directly instead of relying on the
-    // weixin:// URL, which is ambiguous under 多开 and may raise the wrong copy.
-    for window in candidates {
-        if crate::win32::window::force_foreground(window.handle) {
-            return Ok(true);
+#[tauri::command]
+pub async fn open_wechat_conversation(message_id: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let service = service()?;
+        let conversation = {
+            let state = service.state.lock().map_err(|_| "微信提醒状态不可用。")?;
+            state
+                .snapshot
+                .messages
+                .iter()
+                .find(|message| message.id == message_id)
+                .map(|message| (state.generation, message.process, message.chat.key.clone()))
+        };
+        let process = conversation.as_ref().map(|(_, process, _)| *process);
+        let Some(window) = restore_wechat(process)? else {
+            if process.is_some() && restore_wechat(None)?.is_some() {
+                eprintln!("wechat conversation: requested instance is unavailable");
+                return Ok(false);
+            }
+            // Not running: start it; the conversation cannot be located yet.
+            launch::launch_installed()?;
+            eprintln!("wechat conversation: client was started; no live conversation yet");
+            return Ok(false);
+        };
+        let Some((generation, process, key)) = conversation else {
+            eprintln!("wechat conversation: preview no longer exists");
+            return Ok(false);
+        };
+        let still_allowed = || {
+            service.state.lock().is_ok_and(|state| {
+                state.generation == generation
+                    && state.snapshot.enabled
+                    && state.snapshot.preview_enabled
+            })
+        };
+        let id = format!("{}{key}", conversations::SESSION_PREFIX);
+        let started = Instant::now();
+        loop {
+            if !still_allowed()
+                || win32::process::window_process_id(window) != process.pid
+                || win32::process_times::start_time(process.pid) != Some(process.started_at)
+            {
+                eprintln!("wechat conversation: preview permission or process identity changed");
+                return Ok(false);
+            }
+            match win32::uia_list::click_list_row(window, &id, still_allowed) {
+                Ok(()) => return Ok(true),
+                Err(reason) => eprintln!("wechat conversation: {reason}"),
+            }
+            let Some(delay) = conversation_retry_delay(started.elapsed()) else {
+                eprintln!("wechat conversation: timed out waiting for the row after 3 seconds");
+                return Ok(false);
+            };
+            thread::sleep(delay);
+            if conversation_retry_delay(started.elapsed()).is_none() {
+                eprintln!("wechat conversation: timed out waiting for the row after 3 seconds");
+                return Ok(false);
+            }
         }
-    }
-    Err("微信窗口未能置前，请双击系统托盘中的微信图标。".into())
+    })
+    .await
+    .map_err(|error| format!("打开微信会话的线程失败：{error}"))?
+}
+
+fn conversation_retry_delay(elapsed: Duration) -> Option<Duration> {
+    Duration::from_secs(3).checked_sub(elapsed)
+        .filter(|remaining| !remaining.is_zero())
+        .map(|remaining| remaining.min(Duration::from_millis(120)))
 }
 
 /// This module's Tauri commands. `lib.rs` chains every module's list into one
@@ -400,8 +657,13 @@ macro_rules! tauri_commands {
     ($next:ident [$($done:tt)*] $($rest:tt)*) => {
         $next!([$($done)*
             crate::wechat_reminders::get_wechat_reminder_state,
+            crate::wechat_reminders::clear_wechat_reminders,
+            crate::wechat_reminders::dismiss_wechat_conversation,
             crate::wechat_reminders::set_wechat_reminders_enabled,
+            crate::wechat_reminders::set_wechat_message_preview_enabled,
+            crate::wechat_reminders::set_wechat_minimized_taskbar_hidden,
             crate::wechat_reminders::open_wechat,
+            crate::wechat_reminders::open_wechat_conversation,
         ] $($rest)*)
     };
 }

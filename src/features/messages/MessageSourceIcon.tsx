@@ -1,8 +1,9 @@
-import { Bell } from "lucide-react";
 import qqIcon from "../../assets/brands/qq.png";
 import wechatIcon from "../../assets/brands/wechat.png";
 import qqMailIcon from "../../assets/brands/qq-mail.png";
-import type { MessageSource } from "./messagePreview";
+import { isOfficeSource, type MessageSource } from "./messagePreview";
+import { NativePluginIcon } from "../plugins";
+import { Bell, Puzzle } from "lucide-react";
 import "./MessageSourceIcon.css";
 
 const SOURCE_ICONS: Partial<Record<MessageSource, string>> = {
@@ -11,12 +12,17 @@ const SOURCE_ICONS: Partial<Record<MessageSource, string>> = {
   qqMail: qqMailIcon,
 };
 
-export function MessageSourceIcon({ source, size = 16 }: { source: MessageSource; size?: number }) {
+export function MessageSourceIcon({ source, icon, size = 16 }: { source: MessageSource; icon?: string; size?: number }) {
+  if (source === "plugin") {
+    const badge = ({ wework: "W", dingtalk: "D", feishu: "F" } as Record<string, string>)[icon ?? ""];
+    return badge ? <span className={`message-plugin-badge message-plugin-badge--${icon}`} style={{ width: size, height: size }} aria-hidden="true">{badge}</span> : <Puzzle size={size} aria-hidden="true" />;
+  }
+  if (source === "telegram" || isOfficeSource(source)) return <NativePluginIcon id={source} size={size} className={`message-brand-icon message-brand-icon--${source}`} />;
   // ntfy has no bundled brand bitmap; the messages tab uses the same Bell glyph.
   if (source === "ntfy") {
     return <Bell className="message-brand-icon message-brand-icon--ntfy" size={size} strokeWidth={1.8} aria-hidden="true" />;
   }
-  const icon = SOURCE_ICONS[source];
-  if (!icon) return null;
-  return <img className={`message-brand-icon message-brand-icon--${source}`} src={icon} alt="" aria-hidden="true" width={size} height={size} draggable={false} />;
+  const src = SOURCE_ICONS[source];
+  if (!src) return null;
+  return <img className={`message-brand-icon message-brand-icon--${source}`} src={src} alt="" aria-hidden="true" width={size} height={size} draggable={false} />;
 }

@@ -2,6 +2,7 @@
 
 use base64::Engine;
 use std::{
+    cell::RefCell,
     sync::{Mutex, OnceLock},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -23,14 +24,51 @@ use windows::{
 
 use super::audio::{read_master_volume, read_system_audio_peak, AUDIO_ACTIVE_THRESHOLD};
 use super::service::*;
+use super::timeline::{self, TimelineSample, TimelineTrack};
 use crate::win32;
 
-pub(super) const MAX_THUMBNAIL_BYTES: u64 = 4_000_000;
+/// Covers are shrunk before they reach the page (`cover.rs`), so a large original is read once
+/// rather than refused and asked for again.
+pub(super) const MAX_THUMBNAIL_BYTES: u64 = 32_000_000;
 /// 100ns ticks between the Windows epoch (1601-01-01) and the Unix epoch.
 pub(super) const WINDOWS_EPOCH_OFFSET_TICKS: i64 = 116_444_736_000_000_000;
 
-/// Cache key (source app, title and artist) and the data URL decoded for it.
-pub(super) type CachedThumbnail = (String, Option<String>);
+/// Cache key (source app, title and artist), the data URL decoded for it, and when it was
+/// first and last read.
+pub(super) struct CachedThumbnail {
+    pub(super) key: String,
+    pub(super) value: Option<String>,
+    pub(super) first_read_ms: i64,
+    pub(super) last_read_ms: i64,
+    /// Reads in a row that found no cover for this track.
+    pub(super) misses: u32,
+}
+
+/// After a track change, how long the cover keeps being re-read: some players (NetEase with
+/// InfLink-rs) publish the new title first and the new cover a moment later.
+const THUMBNAIL_SETTLE_MS: i64 = 5_000;
+/// How often a cover is read again while it settles.
+const THUMBNAIL_SETTLE_RETRY_MS: i64 = 2_000;
+/// The longest wait before a missing cover is asked for again.
+const THUMBNAIL_MAX_RETRY_MS: i64 = 30_000;
+
+/// The wait before a missing cover is read again: 1 s, then twice as long each time, up to 30 s.
+/// Asking every second for as long as the track played had the player copy its cover over and
+/// over (issue #93).
+fn missing_cover_retry_ms(misses: u32) -> i64 {
+    (500_i64 << misses.min(6)).min(THUMBNAIL_MAX_RETRY_MS)
+}
+
+/// Whether the cached cover can be used as is. A missing cover used to be cached for the whole
+/// track, so a cover that arrived after the title never showed; it is retried, less and less often.
+pub(super) fn thumbnail_is_fresh(entry: &CachedThumbnail, key: &str, now_ms: i64) -> bool {
+    if entry.key != key { return false; }
+    let since = now_ms - entry.last_read_ms;
+    match entry.value {
+        None => since < missing_cover_retry_ms(entry.misses),
+        Some(_) => since < THUMBNAIL_SETTLE_RETRY_MS || now_ms - entry.first_read_ms >= THUMBNAIL_SETTLE_MS,
+    }
+}
 
 /// Caches the last decoded album-art data URL so the 1.5s state poll does not
 /// re-read and re-encode the same artwork on every tick. Keyed by the current
@@ -42,14 +80,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
-    thread::spawn(move || {
-        let _apartment = win32::com::ComApartment::multithreaded()
-            .map_err(|error| media_error("Failed to initialize the media COM thread", error))?;
-
-        operation()
-    })
-    .join()
-    .map_err(|_| "The Windows media control thread panicked.".to_string())?
+    super::worker::run(operation)
 }
 
 pub(super) fn request_manager() -> Result<MediaSessionManager, String> {
@@ -58,6 +89,25 @@ pub(super) fn request_manager() -> Result<MediaSessionManager, String> {
     })?;
     pollster::block_on(operation)
         .map_err(|error| media_error("Failed to open the Windows media session manager", error))
+}
+
+thread_local! {
+    static POLL_MANAGER: RefCell<Option<MediaSessionManager>> = const { RefCell::new(None) };
+}
+
+fn poll_manager() -> Result<MediaSessionManager, String> {
+    POLL_MANAGER.with(|cached| {
+        if let Some(manager) = cached.borrow().as_ref() {
+            return Ok(manager.clone());
+        }
+        let manager = request_manager()?;
+        cached.replace(Some(manager.clone()));
+        Ok(manager)
+    })
+}
+
+pub(super) fn release_poll_manager() {
+    POLL_MANAGER.with(|cached| cached.replace(None));
 }
 
 pub(super) fn resolve_session(
@@ -195,36 +245,45 @@ pub(super) fn run_play_pause(session: &MediaSession) -> Result<bool, String> {
     }
 }
 
-pub(super) fn run_toggle_shuffle(session: &MediaSession) -> Result<bool, String> {
-    let current = session
-        .GetPlaybackInfo()
-        .ok()
-        .and_then(|info| info.IsShuffleActive().ok())
-        .and_then(|value| value.Value().ok())
-        .unwrap_or(false);
-    let operation = session
-        .TryChangeShuffleActiveAsync(!current)
-        .map_err(|error| media_error("Failed to request shuffle", error))?;
-    pollster::block_on(operation).map_err(|error| media_error("Failed to change shuffle", error))
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlayModeRejections {
+    shuffle_rejected: bool,
+    repeat_rejected: bool,
 }
 
-pub(super) fn run_cycle_repeat(session: &MediaSession) -> Result<bool, String> {
-    let current = session
-        .GetPlaybackInfo()
-        .ok()
-        .and_then(|info| info.AutoRepeatMode().ok())
-        .and_then(|value| value.Value().ok())
-        .unwrap_or(RepeatMode::None);
-    let next = match current {
-        RepeatMode::None => RepeatMode::List,
-        RepeatMode::List => RepeatMode::Track,
-        _ => RepeatMode::None,
-    };
-    let operation = session
-        .TryChangeAutoRepeatModeAsync(next)
-        .map_err(|error| media_error("Failed to request repeat mode", error))?;
-    pollster::block_on(operation)
-        .map_err(|error| media_error("Failed to change repeat mode", error))
+pub(super) fn set_play_mode(
+    target: String,
+    shuffle: Option<bool>,
+    repeat: Option<RepeatMode>,
+) -> Result<PlayModeRejections, String> {
+    on_media_thread(move || {
+        let manager = poll_manager()?;
+        let session = session_by_id(&manager, &target)
+            .inspect_err(|_| release_poll_manager())?
+            .ok_or_else(|| "The selected media source is no longer available.".to_string())?;
+        let controls = session.GetPlaybackInfo().and_then(|info| info.Controls())
+            .map_err(|error| media_error("Failed to read media controls", error))?;
+        let mut rejected = PlayModeRejections { shuffle_rejected: false, repeat_rejected: false };
+        if let Some(shuffle) = shuffle {
+            rejected.shuffle_rejected = !controls.IsShuffleEnabled().unwrap_or(false)
+                || !pollster::block_on(session.TryChangeShuffleActiveAsync(shuffle)
+                    .map_err(|error| media_error("Failed to request shuffle", error))?)
+                    .map_err(|error| media_error("Failed to change shuffle", error))?;
+            if repeat.is_some() && !rejected.shuffle_rejected {
+                // Give players with mutually-exclusive play modes a moment to apply shuffle=false
+                // before sending the follow-up repeat mode, avoiding dropped back-to-back IPCs.
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        if let Some(repeat) = repeat {
+            rejected.repeat_rejected = !controls.IsRepeatEnabled().unwrap_or(false)
+                || !pollster::block_on(session.TryChangeAutoRepeatModeAsync(repeat)
+                    .map_err(|error| media_error("Failed to request repeat mode", error))?)
+                    .map_err(|error| media_error("Failed to change repeat mode", error))?;
+        }
+        Ok(rejected)
+    })
 }
 
 pub(super) fn run_session_command(
@@ -245,8 +304,6 @@ pub(super) fn run_session_command(
                 .map_err(|error| media_error("Failed to request the previous track", error))?,
         )
         .map_err(|error| media_error("Failed to change to the previous track", error)),
-        MediaCommand::ToggleShuffle => run_toggle_shuffle(session),
-        MediaCommand::CycleRepeat => run_cycle_repeat(session),
     }
 }
 
@@ -257,8 +314,9 @@ pub(super) fn send_media_key(key: VIRTUAL_KEY) {
 }
 
 pub(super) fn read_media_state(target: Option<&str>) -> Result<MediaState, String> {
-    match request_manager() {
-        Ok(manager) => read_media_state_from_manager(&manager, target),
+    match poll_manager() {
+        Ok(manager) => read_media_state_from_manager(&manager, target)
+            .inspect_err(|_| release_poll_manager()),
         Err(_) => read_media_state_without_session(),
     }
 }
@@ -267,12 +325,13 @@ pub(super) fn read_media_state_from_manager(
     manager: &MediaSessionManager,
     target: Option<&str>,
 ) -> Result<MediaState, String> {
-    let audio_peak = read_system_audio_peak().unwrap_or(0.0);
-    let audio_active = audio_peak > AUDIO_ACTIVE_THRESHOLD;
     let volume = read_master_volume().unwrap_or(-1.0);
     let sessions = list_sessions(manager);
 
     let Some(session) = resolve_session(manager, target)? else {
+        // Without a session the output level is the only sign of sound, so it is read here.
+        let audio_peak = read_system_audio_peak().unwrap_or(0.0);
+        let audio_active = audio_peak > AUDIO_ACTIVE_THRESHOLD;
         return Ok(MediaState {
             available: false,
             audio_active,
@@ -336,13 +395,17 @@ pub(super) fn read_media_state_from_manager(
         .and_then(|value| value.Value().ok())
         .unwrap_or(1.0);
 
-    let (position_ms, duration_ms) = read_timeline(&session, is_playing, playback_rate);
     let Metadata { title, artist, album, thumbnail, track_id } = read_metadata(&session, source_app.as_deref());
+    let now_ms = current_unix_millis();
+    let track = TimelineTrack { title: title.clone(), artist: artist.clone(), track_id: track_id.clone() };
+    let (position_ms, duration_ms, has_timeline) = read_timeline(&session, &track, is_playing, playback_rate, now_ms);
 
     Ok(MediaState {
         available: true,
-        audio_active,
-        audio_peak,
+        // With a session the level comes from get_audio_level, which the island polls while music
+        // plays, so this state read does not sample the meter a second time.
+        audio_active: false,
+        audio_peak: 0.0,
         playback_status: if is_playing { "playing" } else { "paused" },
         title,
         artist,
@@ -351,6 +414,7 @@ pub(super) fn read_media_state_from_manager(
         track_id,
         position_ms,
         duration_ms,
+        has_timeline,
         can_seek,
         can_next,
         can_previous,
@@ -362,7 +426,8 @@ pub(super) fn read_media_state_from_manager(
         source_app,
         active_session_id: session_id(&session),
         sessions,
-        updated_at: current_unix_millis(),
+        // The time the position is for, not when the metadata read finished.
+        updated_at: now_ms,
     })
 }
 
@@ -398,6 +463,7 @@ impl MediaState {
             track_id: None,
             position_ms: 0,
             duration_ms: 0,
+            has_timeline: false,
             can_seek: false,
             can_next: false,
             can_previous: false,
@@ -414,43 +480,32 @@ impl MediaState {
     }
 }
 
+/// The elapsed time, length, and whether the session has a usable timeline for `track` at `now_ms`.
 pub(super) fn read_timeline(
     session: &MediaSession,
+    track: &TimelineTrack,
     is_playing: bool,
     playback_rate: f64,
-) -> (i64, i64) {
-    let Ok(timeline) = session.GetTimelineProperties() else {
-        return (0, 0);
-    };
-
-    let start = timeline.StartTime().map(ticks_to_ms).unwrap_or(0);
-    let end = timeline.EndTime().map(ticks_to_ms).unwrap_or(0);
-    let position = timeline.Position().map(ticks_to_ms).unwrap_or(0);
-
-    let duration = (end - start).max(0);
-    let mut elapsed = (position - start).clamp(0, duration);
-
-    // `Position` is the position sampled at `LastUpdatedTime`. While playing,
-    // extrapolate forward so the progress bar keeps advancing for players that
-    // only report the timeline once per track; never extrapolate while paused.
-    if is_playing && duration > 0 {
-        if let Ok(last_updated) = timeline.LastUpdatedTime() {
-            let now_ticks =
-                current_unix_millis().saturating_mul(10_000) + WINDOWS_EPOCH_OFFSET_TICKS;
-            let since_update_ms = (now_ticks - last_updated.UniversalTime) / 10_000;
-            if since_update_ms > 0 {
-                let rate = if playback_rate > 0.0 {
-                    playback_rate
-                } else {
-                    1.0
-                };
-                let projected = elapsed + (since_update_ms as f64 * rate).round() as i64;
-                elapsed = projected.clamp(0, duration);
-            }
-        }
+    now_ms: i64,
+) -> (i64, i64, bool) {
+    let Some(sample) = timeline_sample(session) else { return (0, 0, false); };
+    if !sample.has_timeline(now_ms) { return (0, 0, false); }
+    let key = session_id(session).unwrap_or_default();
+    match timeline::observe(&key, track, sample, is_playing, playback_rate, now_ms) {
+        Some((position_ms, duration_ms)) => (position_ms, duration_ms, true),
+        None => (0, 0, false),
     }
+}
 
-    (elapsed, duration)
+pub(super) fn timeline_sample(session: &MediaSession) -> Option<TimelineSample> {
+    let timeline = session.GetTimelineProperties().ok()?;
+    Some(TimelineSample {
+        start_ms: timeline.StartTime().map(ticks_to_ms).unwrap_or(0),
+        end_ms: timeline.EndTime().map(ticks_to_ms).unwrap_or(0),
+        position_ms: timeline.Position().map(ticks_to_ms).unwrap_or(0),
+        updated_ms: timeline.LastUpdatedTime().ok()
+            .map(|time| (time.UniversalTime - WINDOWS_EPOCH_OFFSET_TICKS) / 10_000),
+    })
 }
 
 /// What the media session says about the playing track.
@@ -486,6 +541,7 @@ pub(super) fn read_metadata(session: &MediaSession, source_app: Option<&str>) ->
     let title = non_empty(properties.Title().ok().map(|value| value.to_string()));
     let artist = non_empty(properties.Artist().ok().map(|value| value.to_string()));
     let album = non_empty(properties.AlbumTitle().ok().map(|value| value.to_string()));
+    let (artist, album) = resolve_artist_album(source_app, artist, album);
     let thumbnail = cached_thumbnail(source_app, title.as_deref(), artist.as_deref(), || {
         properties.Thumbnail().ok()
     });
@@ -496,6 +552,59 @@ pub(super) fn read_metadata(session: &MediaSession, source_app: Option<&str>) ->
         .and_then(|genres| player_track_id(genres.into_iter().map(|genre| genre.to_string())));
 
     Metadata { title, artist, album, thumbnail, track_id }
+}
+
+/// Apple Music reports the album inside the artist field, so the artist has to be split back
+/// before the track can be matched against the lyrics sources. Other players keep their
+/// metadata exactly as reported.
+fn resolve_artist_album(
+    source_app: Option<&str>,
+    artist: Option<String>,
+    album: Option<String>,
+) -> (Option<String>, Option<String>) {
+    if !is_apple_music(source_app) {
+        return (artist, album);
+    }
+    let Some(artist) = artist else { return (None, album) };
+    let (singer, split_album) = split_apple_music_artist(&artist);
+    (Some(singer), album.or(split_album))
+}
+
+/// Whether the media session belongs to Apple Music for Windows, which reports the album
+/// inside the artist field.
+fn is_apple_music(source_app: Option<&str>) -> bool {
+    let Some(id) = source_app else { return false };
+    let lowered = id.to_ascii_lowercase();
+    ["applemusic", "apple.music", "music.ui"].iter().any(|needle| lowered.contains(needle))
+}
+
+/// Apple Music for Windows puts the album into the artist field: "薛之谦 — 渡 The Crossing".
+/// Split it back, so the track matches other players' and can be looked up.
+fn split_apple_music_artist(artist: &str) -> (String, Option<String>) {
+    // Only an em/en dash surrounded by spaces separates the two; an ASCII hyphen is common
+    // inside artist names ("AC - DC") and must not be used.
+    for dash in ['\u{2014}', '\u{2013}'] {
+        let mut offset = 0;
+        while let Some(found) = artist[offset..].find(dash) {
+            let start = offset + found;
+            let end = start + dash.len_utf8();
+            let spaced_before = artist[..start].chars().next_back().is_some_and(char::is_whitespace);
+            let spaced_after = artist[end..].chars().next().is_none_or(char::is_whitespace);
+            offset = end;
+            if !spaced_before || !spaced_after {
+                continue;
+            }
+            let (singer, rest) = (artist[..start].trim(), artist[end..].trim());
+            if singer.is_empty() {
+                return (artist.to_string(), None);
+            }
+            if rest.is_empty() {
+                return (singer.to_string(), None);
+            }
+            return (singer.to_string(), Some(rest.to_string()));
+        }
+    }
+    (artist.to_string(), None)
 }
 
 pub(super) fn cached_thumbnail(
@@ -511,19 +620,29 @@ pub(super) fn cached_thumbnail(
         artist.unwrap_or_default()
     );
     let cache = THUMBNAIL_CACHE.get_or_init(|| Mutex::new(None));
+    let now = current_unix_millis();
+    let mut previous = None;
 
     if let Ok(guard) = cache.lock() {
-        if let Some((cached_key, cached_value)) = guard.as_ref() {
-            if *cached_key == key {
-                return cached_value.clone();
+        if let Some(entry) = guard.as_ref() {
+            if thumbnail_is_fresh(entry, &key, now) {
+                return entry.value.clone();
             }
+            if entry.key == key { previous = Some((entry.value.clone(), entry.first_read_ms, entry.misses)); }
         }
     }
 
-    let value = read_reference().and_then(|reference| read_thumbnail(&reference));
+    let read = read_reference().and_then(|reference| read_thumbnail(&reference));
+    let found = read.is_some();
+    // A re-read that finds nothing keeps the cover already shown for this track.
+    let (value, first_read_ms, misses) = match previous {
+        Some((old, first, misses)) => (read.or(old), first, misses),
+        None => (read, now, 0),
+    };
+    let misses = if found { 0 } else { misses.saturating_add(1) };
 
     if let Ok(mut guard) = cache.lock() {
-        *guard = Some((key, value.clone()));
+        *guard = Some(CachedThumbnail { key, value: value.clone(), first_read_ms, last_read_ms: now, misses });
     }
 
     value
@@ -544,6 +663,7 @@ pub(super) fn read_thumbnail(reference: &IRandomAccessStreamReference) -> Option
     if buffer.is_empty() {
         return None;
     }
+    let buffer = super::cover::shrink(buffer);
 
     // Detect the image type from the bytes rather than the stream's reported
     // content type: some apps (e.g. NetEase Cloud Music) report a comma-joined
@@ -583,6 +703,10 @@ pub(super) fn repeat_mode_label(mode: RepeatMode) -> &'static str {
 pub(super) fn friendly_app_label(id: &str) -> String {
     let lowered = id.to_ascii_lowercase();
     let known = [
+        ("cn.toside.music.desktop", "LX Music"),
+        ("lx-music", "LX Music"),
+        ("lxmusic", "LX Music"),
+        ("lx_music", "LX Music"),
         ("spotify", "Spotify"),
         ("chrome", "Chrome"),
         ("msedge", "Edge"),
@@ -603,6 +727,8 @@ pub(super) fn friendly_app_label(id: &str) -> String {
         ("cloudmusic", "NetEase Music"),
         ("qqmusic", "QQ Music"),
         ("kugou", "KuGou"),
+        ("sodamusic", "Soda Music"),
+        ("汽水", "Soda Music"),
         ("kuwo", "Kuwo"),
         ("potplayer", "PotPlayer"),
         ("winamp", "Winamp"),
@@ -653,7 +779,36 @@ pub(super) fn current_unix_millis() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::player_track_id;
+    use super::{
+        player_track_id, resolve_artist_album, split_apple_music_artist, thumbnail_is_fresh,
+        CachedThumbnail,
+    };
+
+    #[test]
+    fn lx_players_are_named_before_the_generic_netease_rule() {
+        assert_eq!(super::friendly_app_label("cn.toside.music.desktop"), "LX Music");
+        assert_eq!(super::friendly_app_label("CN.TOSIDE.MUSIC.DESKTOP.NETEASE"), "LX Music");
+        assert_eq!(super::friendly_app_label("lx-music-desktop.exe"), "LX Music");
+        assert_eq!(super::friendly_app_label("LXMusic"), "LX Music");
+        assert_eq!(super::friendly_app_label("lx_music"), "LX Music");
+        assert_eq!(super::friendly_app_label("cloudmusic.exe"), "NetEase Music");
+    }
+
+    #[test]
+    fn a_missing_or_new_cover_is_read_again() {
+        let entry = |value: Option<&str>, first: i64, last: i64, misses: u32| CachedThumbnail {
+            key: "app|song|artist".into(), value: value.map(str::to_string), first_read_ms: first, last_read_ms: last, misses,
+        };
+        assert!(!thumbnail_is_fresh(&entry(Some("x"), 0, 0, 0), "app|other|artist", 100), "another track reads its own cover");
+        assert!(thumbnail_is_fresh(&entry(None, 0, 0, 1), "app|song|artist", 999), "at most one read a second");
+        assert!(!thumbnail_is_fresh(&entry(None, 0, 0, 1), "app|song|artist", 1_000), "a missing cover is retried");
+        assert!(thumbnail_is_fresh(&entry(None, 0, 0, 4), "app|song|artist", 7_000), "less often each time it is still missing");
+        assert!(thumbnail_is_fresh(&entry(None, 0, 0, 20), "app|song|artist", 29_000), "but at least every 30 s");
+        assert!(!thumbnail_is_fresh(&entry(None, 0, 0, 20), "app|song|artist", 30_000), "but at least every 30 s");
+        assert!(thumbnail_is_fresh(&entry(Some("x"), 0, 2_000, 0), "app|song|artist", 3_000), "a settling cover is read every 2 s");
+        assert!(!thumbnail_is_fresh(&entry(Some("x"), 0, 2_000, 0), "app|song|artist", 4_000), "a new track's cover settles for a few seconds");
+        assert!(thumbnail_is_fresh(&entry(Some("x"), 0, 5_000, 0), "app|song|artist", 60_000), "a settled cover is reused");
+    }
 
     #[test]
     fn a_player_plugin_names_the_song_among_the_genres() {
@@ -662,5 +817,39 @@ mod tests {
         assert_eq!(player_track_id(genres(&["QQ-002Abc"])).as_deref(), Some("QQ-002Abc"));
         assert_eq!(player_track_id(genres(&["Pop", "NCM-", "NCM-12 34"])), None);
         assert_eq!(player_track_id(Vec::new()), None);
+    }
+
+    #[test]
+    fn apple_music_artist_is_split_into_singer_and_album() {
+        let split = |artist: &str| split_apple_music_artist(artist);
+        assert_eq!(split("薛之谦 — 渡 The Crossing"), ("薛之谦".to_string(), Some("渡 The Crossing".to_string())));
+        // An ASCII hyphen belongs to the artist name and must not split.
+        assert_eq!(split("AC - DC — 退唱片"), ("AC - DC".to_string(), Some("退唱片".to_string())));
+        assert_eq!(split("歌手 – 渡 The Crossing"), ("歌手".to_string(), Some("渡 The Crossing".to_string())));
+        assert_eq!(split("歌手"), ("歌手".to_string(), None));
+        assert_eq!(split("歌手 — "), ("歌手".to_string(), None));
+        // Only the first separator splits.
+        assert_eq!(split("歌手 — 专辑 — 副标题"), ("歌手".to_string(), Some("专辑 — 副标题".to_string())));
+        // Nothing before the separator is no artist, so the field is left alone.
+        assert_eq!(split(" — 专辑"), (" — 专辑".to_string(), None));
+    }
+
+    #[test]
+    fn only_apple_music_gets_its_artist_split() {
+        let apple = Some("AppleMusic.exe");
+        assert_eq!(
+            resolve_artist_album(apple, Some("薛之谦 — 渡 The Crossing".to_string()), None),
+            (Some("薛之谦".to_string()), Some("渡 The Crossing".to_string()))
+        );
+        // A reported album wins over the one split out of the artist.
+        assert_eq!(
+            resolve_artist_album(apple, Some("薛之谦 — 渡 The Crossing".to_string()), Some("单曲".to_string())),
+            (Some("薛之谦".to_string()), Some("单曲".to_string()))
+        );
+        // Other players keep their artist as it is.
+        assert_eq!(
+            resolve_artist_album(Some("QQMusic.exe"), Some("薛之谦 — 渡 The Crossing".to_string()), None),
+            (Some("薛之谦 — 渡 The Crossing".to_string()), None)
+        );
     }
 }

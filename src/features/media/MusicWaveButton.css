@@ -1,4 +1,5 @@
 .music-wave-button {
+  position: relative;
   width: 28px;
   height: 26px;
   display: inline-flex;
@@ -7,7 +8,7 @@
   gap: 3px;
   flex: 0 0 28px;
   padding: 0;
-  color: #aef5d0;
+  color: var(--text-2);
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -19,7 +20,7 @@
     opacity 140ms ease;
 }
 
-.music-wave-button span {
+.music-wave-button__bar {
   width: 3px;
   height: 13px;
   flex: 0 0 auto;
@@ -33,44 +34,34 @@
     transform 100ms linear;
 }
 
-.island--appearance-liquidGlass .music-wave-button {
-  color: rgba(225, 251, 255, 0.9);
-  filter: drop-shadow(0 0 9px rgba(116, 214, 255, 0.22));
+.music-wave-button--volume .music-wave-button__bar {
+  opacity: 0;
 }
 
-.island--appearance-liquidGlass .music-wave-button span {
-  position: relative;
-  overflow: hidden;
-  background:
-    linear-gradient(90deg, rgba(255, 255, 255, 0.68), rgba(190, 239, 255, 0.2) 34%, rgba(182, 156, 255, 0.2) 72%, rgba(255, 255, 255, 0.54)),
-    rgba(206, 243, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.32);
-  box-shadow:
-    inset 1px 0 1px rgba(255, 255, 255, 0.7),
-    inset -1px 0 1px rgba(116, 214, 255, 0.2),
-    0 0 8px rgba(116, 214, 255, 0.18);
-  backdrop-filter: blur(5px) saturate(1.35);
-  -webkit-backdrop-filter: blur(5px) saturate(1.35);
-}
-
-.island--appearance-liquidGlass .music-wave-button--idle span {
-  background:
-    linear-gradient(90deg, rgba(255, 255, 255, 0.42), rgba(190, 239, 255, 0.1), rgba(255, 255, 255, 0.3)),
-    rgba(210, 240, 248, 0.08);
-  border-color: rgba(255, 255, 255, 0.2);
+/* Absolutely positioned so the wheel-volume readout never shifts the collapsed island layout. */
+.music-wave-button__volume {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-1);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .music-wave-button:hover {
-  color: #c7ffdf;
+  color: var(--text-1);
 }
 
 .music-wave-button:focus-visible {
-  outline: 2px solid rgba(174, 245, 208, 0.72);
+  outline: 2px solid var(--color-white-a18);
   outline-offset: 4px;
-}
-
-.music-wave-button--playing {
-  filter: drop-shadow(0 0 7px rgba(73, 225, 143, 0.26));
 }
 
 .music-wave-button--idle {

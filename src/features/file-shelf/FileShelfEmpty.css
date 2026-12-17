@@ -25,29 +25,29 @@
   display: grid;
   place-items: center;
   color: var(--text-2);
-  background: #2a2a30;
+  background: color-mix(in srgb, #ffffff calc(var(--is-light) * 100%), #2a2a30);
   border: 1px solid var(--color-white-a10);
   border-radius: var(--corner-xs);
   corner-shape: var(--corner-shape);
-  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, calc(0.3 - var(--is-light) * 0.2));
   transition: rotate 260ms cubic-bezier(0.32, 0.72, 0, 1), translate 260ms cubic-bezier(0.32, 0.72, 0, 1), color 160ms ease, background 160ms ease;
 }
 
 .shelf-empty__file--left {
   rotate: -16deg;
   translate: -22px 5px;
-  color: #ffb37f;
+  color: color-mix(in srgb, #cf651d calc(var(--is-light) * 100%), #ffb37f);
 }
 
 .shelf-empty__file--right {
   rotate: 14deg;
   translate: 22px 5px;
-  color: #7fb2ff;
+  color: color-mix(in srgb, #2f6fd6 calc(var(--is-light) * 100%), #7fb2ff);
 }
 
 .shelf-empty__file--front {
   z-index: 1;
-  background: #33333a;
+  background: color-mix(in srgb, #fbfbfd calc(var(--is-light) * 100%), #33333a);
 }
 
 .shelf-empty__copy {
@@ -58,18 +58,18 @@
 
 .shelf-empty__title {
   color: var(--text-1);
-  font-size: 13px;
+  font-size: calc(13px * var(--island-font-scale, 1));
   font-weight: 600;
   line-height: 1.35;
 }
 
 .shelf-empty__note {
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--island-font-scale, 1));
   line-height: 1.45;
 }
 
-/* Files over the island: the panel's edge turns mint (FileShelfPanel.css), the files spread and
+/* Files over the island: the panel's edge lights up white (FileShelfPanel.css), the files spread and
    an arrow takes the middle. */
 .shelf-empty--dropping .shelf-empty__file--left {
   rotate: -24deg;
@@ -82,11 +82,11 @@
 }
 
 .shelf-empty--dropping .shelf-empty__file--front {
-  color: #06261d;
-  background: #6ee7c8;
+  color: var(--color-inverse-ink);
+  background: var(--text-1);
   border-color: transparent;
 }
 
 .shelf-empty--dropping .shelf-empty__title {
-  color: rgba(214, 255, 243, 0.96);
+  color: var(--text-1);
 }

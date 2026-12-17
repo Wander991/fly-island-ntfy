@@ -1,22 +1,32 @@
-import { useCallback, useEffect, useState } from "react";
-import { createTodoId, loadActiveTodoId, loadTodos, saveActiveTodoId, saveTodos } from "./storage";
+import { moveItem } from "../../utils/order.ts";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { createTodoId, loadActiveTodoIds, loadTodos, saveActiveTodoIds, saveTodos } from "./storage";
 import { dismissUpdatePrompt } from "../updater/updaterController";
 import { UPDATE_TODO_ID } from "./updateTodo";
 import { useUpdateTodo } from "./useUpdateTodo";
+import { useTodoTimer } from "./useTodoTimer";
+import type { TodoDuration, TodoTimer } from "./timer";
 import type { TodoItem } from "./types";
-
+import { normalizeReminderAt } from "./scheduledReminder";
 /** Today's todo items, the input draft and the todo shown on the collapsed island. */
-export function useTodoList(onStartTodo: () => void) {
+export function useTodoList(onStartTodo: () => void, onTimerExpired?: () => void, todoTimerEnabled = false, rotateTodos = false, onTimerReminder?: (round: TodoTimer) => void, timerReminder = false) {
   const [todos, setTodos] = useState<TodoItem[]>(loadTodos);
   useUpdateTodo(todos, setTodos);
   const [draftTodo, setDraftTodo] = useState("");
-  const [activeTodoId, setActiveTodoId] = useState<string | null>(
-    loadActiveTodoId,
-  );
+  const [storedActiveIds, setActiveTodoIds] = useState(loadActiveTodoIds);
+  const validActiveIds = useMemo(() => storedActiveIds.filter((id) =>
+    todos.some((todo) => todo.id === id && !todo.completed && todo.kind !== "update")), [storedActiveIds, todos]);
+  const { timer, timers, durations, startTimer, chooseDuration, clearTimer } = useTodoTimer(todos, validActiveIds, onTimerExpired, todoTimerEnabled, onTimerReminder, timerReminder);
+  const activeTodoIds = useMemo(() => {
+    if (rotateTodos) return validActiveIds;
+    // Only the primary todo can stay active without a timer when rotation is off.
+    const timedIds = new Set(timers.map((round) => round.todoId));
+    return validActiveIds.filter((id, index) => index === 0 || timedIds.has(id));
+  }, [rotateTodos, timers, validActiveIds]);
+  const activeTodoId = activeTodoIds[0] ?? null;
 
-  const addTodo = useCallback(() => {
+  const addTodo = useCallback((remindAt?: number) => {
     const title = draftTodo.trim();
-
     if (!title) {
       return;
     }
@@ -27,6 +37,7 @@ export function useTodoList(onStartTodo: () => void) {
         title,
         completed: false,
         createdAt: Date.now(),
+        ...normalizeReminderAt(remindAt),
       },
       ...currentTodos,
     ]);
@@ -39,8 +50,9 @@ export function useTodoList(onStartTodo: () => void) {
         todo.id === id ? { ...todo, completed: !todo.completed } : todo,
       ),
     );
-    setActiveTodoId((currentId) => (currentId === id ? null : currentId));
-  }, []);
+    setActiveTodoIds((ids) => ids.filter((currentId) => currentId !== id));
+    clearTimer(id);
+  }, [clearTimer]);
 
   const updateTodoTitle = useCallback((id: string, title: string) => {
     const nextTitle = title.trim();
@@ -57,22 +69,27 @@ export function useTodoList(onStartTodo: () => void) {
   }, []);
 
   const startTodo = useCallback(
-    (id: string) => {
+    (id: string, duration?: TodoDuration, remindMinutes = 0) => {
       const todo = todos.find((item) => item.id === id);
 
-      if (!todo || todo.completed) {
+      if (!todo || todo.completed || todo.kind === "update") {
         return;
       }
 
-      if (activeTodoId === id) {
-        setActiveTodoId(null);
+      if (activeTodoIds.includes(id) && duration === undefined) {
+        setActiveTodoIds((ids) => ids.filter((currentId) => currentId !== id));
+        clearTimer(id);
         return;
       }
 
-      setActiveTodoId(id);
-      onStartTodo();
+      if (!startTimer(id, duration ?? null, remindMinutes)) return;
+      setActiveTodoIds((ids) => {
+        if (rotateTodos) return ids.includes(id) ? ids : [...ids, id];
+        return [id, ...ids.filter((currentId) => currentId !== id)];
+      });
+      if (!rotateTodos) onStartTodo();
     },
-    [activeTodoId, onStartTodo, todos],
+    [activeTodoIds, clearTimer, onStartTodo, rotateTodos, startTimer, todos],
   );
 
   const deleteTodo = useCallback((id: string) => {
@@ -81,8 +98,9 @@ export function useTodoList(onStartTodo: () => void) {
       return;
     }
     setTodos((currentTodos) => currentTodos.filter((todo) => todo.id !== id));
-    setActiveTodoId((currentId) => (currentId === id ? null : currentId));
-  }, []);
+    setActiveTodoIds((ids) => ids.filter((currentId) => currentId !== id));
+    clearTimer(id);
+  }, [clearTimer]);
 
   const reorderTodo = useCallback((sourceId: string, targetId: string) => {
     if (sourceId === targetId) {
@@ -106,22 +124,24 @@ export function useTodoList(onStartTodo: () => void) {
     });
   }, []);
 
+  const moveTodoToIndex = useCallback((id: string, index: number) => {
+    setTodos((items) => {
+      const item = items.find((todo) => todo.id === id);
+      return item ? moveItem(items, item, index) : items;
+    });
+  }, []);
+
   useEffect(() => {
     saveTodos(todos);
   }, [todos]);
 
   useEffect(() => {
-    saveActiveTodoId(activeTodoId);
-  }, [activeTodoId]);
+    saveActiveTodoIds(activeTodoIds);
+  }, [activeTodoIds]);
 
   useEffect(() => {
-    if (
-      activeTodoId &&
-      !todos.some((todo) => todo.id === activeTodoId && !todo.completed)
-    ) {
-      setActiveTodoId(null);
-    }
-  }, [activeTodoId, todos]);
+    if (activeTodoIds.length !== storedActiveIds.length) setActiveTodoIds(activeTodoIds);
+  }, [activeTodoIds, storedActiveIds]);
 
   return {
     todos,
@@ -129,12 +149,18 @@ export function useTodoList(onStartTodo: () => void) {
     draftTodo,
     setDraftTodo,
     activeTodoId,
-    setActiveTodoId,
+    activeTodoIds,
+    timer,
+    timers,
+    durations,
+    chooseDuration,
+    setActiveTodoIds,
     addTodo,
     toggleTodo,
     updateTodoTitle,
     startTodo,
     deleteTodo,
     reorderTodo,
+    moveTodoToIndex,
   };
 }

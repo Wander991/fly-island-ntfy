@@ -30,6 +30,15 @@ export type ClipboardHistoryItem = {
   preview: string;
   text?: string;
   image?: ClipboardHistoryImage;
+  /** Files copied in Explorer; image captures may retain paths for file-compatible copy-back. */
+  files?: string[];
+};
+
+/** 对应 src-tauri/src/clipboard_history/location.rs 的 ClipboardStorageInfo。 */
+export type ClipboardStorageInfo = {
+  directory: string;
+  defaultDirectory: string;
+  isDefault: boolean;
 };
 
 export type ClipboardHistorySnapshot = {
@@ -71,6 +80,43 @@ export function deleteClipboardItem(id: string) {
   return invoke<ClipboardHistorySnapshot>("delete_clipboard_history_item", { id });
 }
 
+export function deleteClipboardItems(ids: string[]) {
+  return invoke<ClipboardHistorySnapshot>("delete_clipboard_history_items", { ids });
+}
+
+export function getClipboardStorageDirectory() {
+  return invoke<ClipboardStorageInfo>("get_clipboard_storage_directory");
+}
+
+/** Moves the history and its images; an empty directory moves them back to the default. */
+export function setClipboardStorageDirectory(directory: string) {
+  return invoke<ClipboardStorageInfo>("set_clipboard_storage_directory", { directory });
+}
+
+/** The shared native folder picker (system/folder_dialog.rs), starting at `initialDirectory`. */
+export function pickClipboardStorageDirectory(initialDirectory: string, title: string) {
+  return invoke<string | null>("pick_folder", { initialDirectory, title });
+}
+
+export function readClipboardImage(id: string) {
+  return invoke<string>("read_clipboard_history_image", { id });
+}
+
+/** The list thumbnail as a PNG data URL; the history snapshot no longer carries it. */
+export function readClipboardThumbnail(id: string) {
+  return invoke<string>("read_clipboard_history_thumbnail", { id });
+}
+
+/** Explorer's icon for a file entry's first file (PNG data URL); null when it is gone or the shell has none. */
+export function readClipboardFileIcon(id: string) {
+  return invoke<string | null>("read_clipboard_history_file_icon", { id });
+}
+
+/** The main frontend calls this only when a shortcut is routed to the island. */
+export function showClipboardHistoryIsland() {
+  return invoke<void>("show_clipboard_history_island");
+}
+
 export function clearClipboardHistory() {
   return invoke<ClipboardHistorySnapshot>("clear_clipboard_history");
 }
@@ -87,3 +133,5 @@ export function listenClipboardHistoryShortcut(handler: () => void) {
 export function listenClipboardShortcutStatus(handler: (error: string | null) => void) {
   return listen<string | null>(CLIPBOARD_SHORTCUT_STATUS_EVENT, (event) => handler(event.payload));
 }
+
+export function startClipboardItemDrag(id: string) { return invoke<boolean>("start_clipboard_item_drag", { id }); }

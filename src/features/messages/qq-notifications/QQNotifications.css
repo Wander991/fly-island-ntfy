@@ -15,12 +15,12 @@
   width: 26px;
   height: 26px;
   padding: 0;
-  background: rgba(255, 255, 255, .055);
+  background: rgba(var(--overlay-rgb), .055);
 }
 
 .island-message-button:hover,
 .icon-button.island-message-button--active {
-  color: #fff;
+  color: var(--color-fg-strong);
   background: var(--color-white-a16);
 }
 
@@ -32,7 +32,6 @@
   height: 5px;
   border-radius: var(--radius-circle);
   background: #a9e6ca;
-  box-shadow: 0 0 0 2px var(--island-background-color);
   pointer-events: none;
 }
 
@@ -69,7 +68,7 @@
   min-height: 46px;
   margin-bottom: 4px;
   padding-bottom: 12px;
-  border-bottom: 1px solid rgba(255, 255, 255, .075);
+  border-bottom: 1px solid rgba(var(--overlay-rgb), .075);
 }
 
 .qq-panel__toolbar {
@@ -89,12 +88,12 @@
 
 .qq-panel .icon-button:hover,
 .qq-panel__actions .icon-button:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, .07);
+  color: var(--color-fg-strong);
+  background: rgba(var(--overlay-rgb), .07);
 }
 
 .qq-panel .message-receiver-toggle[aria-checked="true"] {
-  color: #b3ddc7;
+  color: color-mix(in srgb, #1f7a52 calc(var(--is-light) * 100%), #b3ddc7);
 }
 
 .qq-panel__controls {
@@ -112,10 +111,10 @@
   min-width: 0;
   min-height: 36px;
   padding: 8px 12px;
-  background: rgba(255, 255, 255, .045);
+  background: rgba(var(--overlay-rgb), .045);
   border-radius: var(--corner-xl);
   corner-shape: var(--corner-shape);
-  font-size: 12px;
+  font-size: calc(12px * var(--island-font-scale, 1));
   cursor: pointer;
 }
 
@@ -145,7 +144,7 @@
   width: 10px;
   height: 10px;
   border-radius: var(--radius-circle);
-  background: rgba(255, 255, 255, .7);
+  background: rgba(var(--overlay-rgb), .7);
   transition: transform 160ms ease;
 }
 
@@ -165,7 +164,7 @@
   height: 5px;
   flex: 0 0 auto;
   border-radius: var(--radius-circle);
-  background: rgba(255, 255, 255, .25);
+  background: rgba(var(--overlay-rgb), .25);
 }
 
 .message-status[data-state="connected"],
@@ -187,8 +186,8 @@
 
 .qq-panel__error {
   margin: 6px 0 8px;
-  color: #ffbcaf;
-  font-size: 11px;
+  color: color-mix(in srgb, #b8432c calc(var(--is-light) * 100%), #ffbcaf);
+  font-size: calc(11px * var(--island-font-scale, 1));
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -205,14 +204,14 @@
   background: var(--color-white-a08);
   border: 1px solid var(--color-white-a10);
   border-radius: var(--radius-pill);
-  font-size: 12px;
+  font-size: calc(12px * var(--island-font-scale, 1));
   cursor: pointer;
   transition: color 140ms ease, background 140ms ease;
 }
 
 .message-action:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, .14);
+  color: var(--color-fg-strong);
+  background: rgba(var(--overlay-rgb), .14);
 }
 
 .qq-panel__list {
@@ -235,7 +234,7 @@
   height: 100%;
   padding: 16px;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--island-font-scale, 1));
   text-align: center;
 }
 
@@ -250,7 +249,7 @@
 
 .qq-panel__item {
   margin: 0;
-  border-bottom: 1px solid rgba(255, 255, 255, .055);
+  border-bottom: 1px solid rgba(var(--overlay-rgb), .055);
 }
 
 .qq-panel__item:last-child {
@@ -272,7 +271,7 @@
 }
 
 .qq-panel__item > button:hover {
-  background: rgba(255, 255, 255, .035);
+  background: rgba(var(--overlay-rgb), .035);
 }
 
 .qq-panel__item-heading {
@@ -287,21 +286,21 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: calc(13px * var(--island-font-scale, 1));
   font-weight: 600;
 }
 
 .qq-panel__item time {
   flex: 0 0 auto;
   color: var(--text-3);
-  font-size: 10px;
+  font-size: calc(10px * var(--island-font-scale, 1));
   font-variant-numeric: tabular-nums;
 }
 
 .qq-panel__item p {
   margin: 5px 0 0;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: calc(12px * var(--island-font-scale, 1));
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

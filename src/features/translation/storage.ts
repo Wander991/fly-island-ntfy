@@ -1,13 +1,17 @@
+import { readJson, writeJson } from "../../lib/storage.ts";
 import {
   DEFAULT_TRANSLATION_PROVIDER,
   LEGACY_TRANSLATION_PROVIDER,
   isTranslationProvider,
   type TranslationProvider,
 } from "./providers.ts";
+import { isDirection, type Direction } from "./directions.ts";
 
-export type Direction = "auto" | "zh-en" | "en-zh";
+export type { Direction } from "./directions.ts";
 export type TranslationSettings = {
   shortcut: string;
+  /** Off releases the global shortcut while translation itself stays on. */
+  shortcutEnabled: boolean;
   direction: Direction;
   provider: TranslationProvider;
   /** Base URL of the OpenAI-compatible service used by the "custom" provider. */
@@ -19,11 +23,12 @@ export type TranslationSettings = {
   /** Translate after the source has stopped changing, while the window is open. */
   autoTranslate: boolean;
 };
-export const STORAGE_KEY = "focusd-island-translation-settings";
+export const STORAGE_KEY = "fly-island-translation-settings";
 const LEGACY_DEFAULT_SHORTCUTS = new Set(["Alt+Space", "Alt+C"]);
 
 export const DEFAULT_SETTINGS: TranslationSettings = {
   shortcut: "Ctrl+Shift+F",
+  shortcutEnabled: true,
   direction: "auto",
   provider: DEFAULT_TRANSLATION_PROVIDER,
   customBaseUrl: "",
@@ -31,6 +36,10 @@ export const DEFAULT_SETTINGS: TranslationSettings = {
   pasteClipboardOnOpen: true,
   autoTranslate: false,
 };
+
+export function hasTranslationShortcut(settings: Pick<TranslationSettings, "shortcut" | "shortcutEnabled">): boolean {
+  return settings.shortcutEnabled && settings.shortcut.trim().length > 0;
+}
 
 function normalizeModels(value: unknown): TranslationSettings["models"] {
   if (typeof value !== "object" || value === null) return {};
@@ -49,7 +58,9 @@ export function normalizeTranslationSettings(stored: unknown): TranslationSettin
   return {
     // Earlier defaults move to the current one; a shortcut the user picked is kept.
     shortcut: LEGACY_DEFAULT_SHORTCUTS.has(shortcut) ? DEFAULT_SETTINGS.shortcut : shortcut,
-    direction: value.direction === "zh-en" || value.direction === "en-zh" ? value.direction : "auto",
+    // Saved before the switch existed: the shortcut was always on.
+    shortcutEnabled: value.shortcutEnabled !== false,
+    direction: isDirection(value.direction) ? value.direction : "auto",
     provider: isTranslationProvider(value.provider) ? value.provider : LEGACY_TRANSLATION_PROVIDER,
     customBaseUrl: typeof value.customBaseUrl === "string" ? value.customBaseUrl : "",
     models: normalizeModels(value.models),
@@ -60,13 +71,9 @@ export function normalizeTranslationSettings(stored: unknown): TranslationSettin
 }
 
 export function loadSettings(): TranslationSettings {
-  try {
-    return normalizeTranslationSettings(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null"));
-  } catch {
-    return DEFAULT_SETTINGS;
-  }
+  return normalizeTranslationSettings(readJson(STORAGE_KEY));
 }
 
-export function saveTranslationSettings(settings: TranslationSettings) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+export function saveTranslationSettings(settings: TranslationSettings): boolean {
+  return writeJson(STORAGE_KEY, settings);
 }

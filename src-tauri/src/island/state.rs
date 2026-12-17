@@ -1,16 +1,33 @@
 //! Native-side island window state shared by the commands, geometry and cursor passthrough.
 
 use serde::{Deserialize, Serialize};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, OnceLock, PoisonError,
+};
 use tauri::PhysicalPosition;
 
 use super::geometry::{
     COLLAPSED_ISLAND_HEIGHT, COLLAPSED_ISLAND_WIDTH, COLLAPSED_RADIUS, DEFAULT_COLLAPSED_SCALE,
     DEFAULT_EXPANDED_ISLAND_HEIGHT, DEFAULT_EXPANDED_SCALE, DEFAULT_MARGIN_Y,
-    EXPANDED_ISLAND_WIDTH, EXPANDED_RADIUS,
+    EXPANDED_ISLAND_WIDTH, EXPANDED_RADIUS, MIN_COLLAPSED_ISLAND_HEIGHT, MIN_COLLAPSED_ISLAND_WIDTH,
+    STAGE_WINDOW_HEIGHT, STAGE_WINDOW_PADDING_Y, STAGE_WINDOW_WIDTH, TUCKED_VISIBLE_EDGE_HEIGHT,
 };
 
 pub(super) static WINDOW_STATE: OnceLock<Mutex<IslandWindowState>> = OnceLock::new();
+
+/// Game mode's quiet (a full-screen app in front with "game do not disturb" on), told by the
+/// front end. While it holds, the tucked island is not hit-tested at all, is not raised and
+/// never takes the focus: touching the top edge in a game must not reach the island (#73).
+static GAME_QUIET: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_game_quiet(quiet: bool) {
+    GAME_QUIET.store(quiet, Ordering::Release);
+}
+
+pub(crate) fn game_quiet() -> bool {
+    GAME_QUIET.load(Ordering::Acquire)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum IslandMode {
@@ -24,13 +41,6 @@ impl IslandMode {
             "collapsed" => Ok(Self::Collapsed),
             "expanded" => Ok(Self::Expanded),
             _ => Err(format!("Unsupported island mode: {value}")),
-        }
-    }
-
-    pub(super) fn base_size(self, collapsed_width: f64, expanded_height: f64) -> (f64, f64) {
-        match self {
-            Self::Collapsed => (collapsed_width, COLLAPSED_ISLAND_HEIGHT),
-            Self::Expanded => (EXPANDED_ISLAND_WIDTH, expanded_height),
         }
     }
 
@@ -49,6 +59,33 @@ pub(crate) enum MonitorFollow {
     Primary,
     Cursor,
     Foreground,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TuckStyle {
+    #[default]
+    Edge,
+    Line,
+    Hidden,
+}
+
+impl TuckStyle {
+    /// Missing or unknown IPC values keep the original edge behaviour.
+    pub(super) fn from_value(value: Option<&str>) -> Self {
+        match value {
+            Some("line") => Self::Line,
+            Some("hidden") => Self::Hidden,
+            _ => Self::Edge,
+        }
+    }
+
+    pub(super) fn hot_zone_size(self) -> Option<(f64, f64)> {
+        match self {
+            Self::Edge => None,
+            Self::Line => Some((112.0, 10.0)),
+            Self::Hidden => Some((160.0, 6.0)),
+        }
+    }
 }
 
 impl MonitorFollow {
@@ -101,35 +138,79 @@ impl CornerShape {
 pub(crate) struct IslandWindowState {
     pub(super) mode: IslandMode,
     pub(super) is_tucked: bool,
+    pub(super) tuck_style: TuckStyle,
+    /// Logical px of the island left on screen by the "edge" tuck.
+    pub(super) tuck_edge_height: f64,
     pub(super) collapsed_scale: f64,
     pub(super) expanded_scale: f64,
     pub(super) margin_y: f64,
     pub(super) collapsed_width: f64,
+    pub(super) collapsed_height: f64,
     pub(super) expanded_height: f64,
     pub(super) custom_position: Option<IslandPosition>,
     pub(super) is_dragging: bool,
+    pub(super) position_locked: bool,
     pub(super) top_attached: bool,
     pub(super) glass_enabled: bool,
     pub(super) glass_intensity: f64,
     pub(super) glass_tint: (u8, u8, u8),
-    /// Expanded bottom corner radius from the appearance settings. The other corner
-    /// radii keep their default ratios to it, matching IslandShell.css.
+    /// Expanded bottom corner radius from the appearance settings.
     pub(super) corner_radius: f64,
+    /// The collapsed bar's own radius (2026-11-18). `None` until a front end sends it, when the
+    /// collapsed corners keep their old ratio to `corner_radius`.
+    pub(super) collapsed_corner_radius: Option<f64>,
     pub(super) corner_shape: CornerShape,
     pub(super) monitor_follow: MonitorFollow,
     /// A physical point on the monitor the island followed the pointer or the foreground window
     /// to; `None` on the primary monitor. A dragged position (`custom_position`) comes first.
     pub(super) followed_monitor: Option<(i32, i32)>,
+    /// A message preview grown with its text (Settings → Messages → adaptive previews), before
+    /// scale; it stands in for the collapsed size while shown. `None` keeps the collapsed size.
+    pub(super) notice_size: Option<(f64, f64)>,
+    /// Game mode shows a preview without taking clicks: the cursor passes through the island.
+    pub(super) click_through: bool,
 }
 
+/// A grown message preview's size kept inside the stage window at `scale`, never below the
+/// smallest collapsed island; `None` when either side is missing or not a number.
+pub(super) fn notice_size_within_stage(width: Option<f64>, height: Option<f64>, scale: f64) -> Option<(f64, f64)> {
+    let (width, height) = (width.filter(|value| value.is_finite())?, height.filter(|value| value.is_finite())?);
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let widest = ((STAGE_WINDOW_WIDTH - NOTICE_STAGE_SIDE_ROOM) / scale).max(MIN_COLLAPSED_ISLAND_WIDTH);
+    let tallest = ((STAGE_WINDOW_HEIGHT - STAGE_WINDOW_PADDING_Y) / scale).max(MIN_COLLAPSED_ISLAND_HEIGHT);
+    Some((width.clamp(MIN_COLLAPSED_ISLAND_WIDTH, widest), height.clamp(MIN_COLLAPSED_ISLAND_HEIGHT, tallest)))
+}
+
+/// Room left at the stage's sides beside the widest message preview (noticeLayout.ts keeps 40).
+const NOTICE_STAGE_SIDE_ROOM: f64 = 40.0;
+
 impl IslandWindowState {
+    pub(super) fn active_size(self) -> (f64, f64) {
+        let (width, height) = match self.mode {
+            IslandMode::Collapsed => self.notice_size.unwrap_or((self.collapsed_width, self.collapsed_height)),
+            IslandMode::Expanded => (EXPANDED_ISLAND_WIDTH, self.expanded_height),
+        };
+        let scale = self.active_scale();
+        (width * scale, height * scale)
+    }
+
+    pub(super) fn can_start_drag(self, allow_expanded: bool) -> bool {
+        (matches!(self.mode, IslandMode::Collapsed) || allow_expanded)
+            && !self.is_tucked
+            && !self.is_dragging
+            && !self.position_locked
+    }
+
     /// How much the corner radius setting enlarges or shrinks the default radii.
     fn corner_radius_factor(self) -> f64 {
         self.corner_radius / EXPANDED_RADIUS
     }
 
     pub(super) fn bottom_corner_radius(self) -> f64 {
-        self.mode.corner_radius() * self.corner_radius_factor()
+        match (self.mode, self.collapsed_corner_radius) {
+            (IslandMode::Collapsed, Some(radius)) => radius,
+            _ => self.mode.corner_radius() * self.corner_radius_factor(),
+        }
     }
 
     /// Flat at the top edge; away from it the island floats, rounded evenly all round
@@ -161,22 +242,29 @@ impl Default for IslandWindowState {
         Self {
             mode: IslandMode::Collapsed,
             is_tucked: false,
+            tuck_style: TuckStyle::Edge,
+            tuck_edge_height: TUCKED_VISIBLE_EDGE_HEIGHT,
             collapsed_scale: DEFAULT_COLLAPSED_SCALE,
             expanded_scale: DEFAULT_EXPANDED_SCALE,
             margin_y: DEFAULT_MARGIN_Y,
             collapsed_width: COLLAPSED_ISLAND_WIDTH,
+            collapsed_height: COLLAPSED_ISLAND_HEIGHT,
             expanded_height: DEFAULT_EXPANDED_ISLAND_HEIGHT,
             custom_position: None,
             is_dragging: false,
+            position_locked: false,
             top_attached: true,
             glass_enabled: false,
             glass_intensity: 72.0,
             glass_tint: (47, 47, 55),
             corner_radius: EXPANDED_RADIUS,
+            collapsed_corner_radius: None,
             // The front end's default; it reports the setting with the first interaction sync.
             corner_shape: CornerShape::Squircle,
             monitor_follow: MonitorFollow::Primary,
             followed_monitor: None,
+            notice_size: None,
+            click_through: false,
         }
     }
 }

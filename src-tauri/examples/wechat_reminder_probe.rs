@@ -10,6 +10,8 @@ mod win32 {
     pub(crate) mod message_window;
     #[path = "../../src/win32/process.rs"]
     pub(crate) mod process;
+    #[path = "../../src/win32/process_times.rs"]
+    pub(crate) mod process_times;
     #[path = "../../src/win32/registry.rs"]
     #[allow(dead_code)]
     pub(crate) mod registry;
@@ -30,7 +32,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use wechat_reminder_source::{installed_executable, ReminderListener, ReminderSignal};
+use wechat_reminder_source::{
+    is_wechat_executable, registry_executable, resolve_executable, running_executable,
+    ReminderListener, ReminderSignal,
+};
 
 fn main() -> ExitCode {
     match run() {
@@ -64,14 +69,23 @@ fn run() -> Result<bool, String> {
             }
         }
     }
-    let executable = executable.map_or_else(installed_executable, Ok)?;
-    if !executable.is_absolute()
-        || !executable.is_file()
-        || !executable.file_name().is_some_and(|name| {
-            ["Weixin.exe", "WeChat.exe"]
-                .iter()
-                .any(|expected| name.to_string_lossy().eq_ignore_ascii_case(expected))
+    let registry = registry_executable();
+    let running = running_executable();
+    let selected = executable.clone().map_or_else(resolve_executable, Ok);
+    println!(
+        "{}",
+        json!({
+            "phase": "executableResolution",
+            "registryExecutable": registry,
+            "runningExecutable": running,
+            "selectedExecutable": selected.as_ref().ok(),
+            "explicitExecutable": executable,
         })
+    );
+    let selected = selected?;
+    if !selected.is_absolute()
+        || !selected.is_file()
+        || !is_wechat_executable(&selected.to_string_lossy())
     {
         return Err("Expected an existing, absolute Weixin.exe or WeChat.exe path".into());
     }
@@ -81,6 +95,7 @@ fn run() -> Result<bool, String> {
         let index = match signal {
             ReminderSignal::Attention => 0,
             ReminderSignal::Activated => 1,
+            ReminderSignal::ActivatedElsewhere => return,
             ReminderSignal::Redraw => 2,
             ReminderSignal::WindowCreated => 3,
         };

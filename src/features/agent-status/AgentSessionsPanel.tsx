@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Archive } from "lucide-react";
 import { ArchivedNotice } from "./ArchivedNotice";
 import { useArchiveMotion } from "./useArchiveMotion";
 import { useTranslation } from "../../i18n";
+import { runPluginAction } from "../plugins";
 import type { AgentArchiveMotion, AgentCardEffects, AgentHostDisplay, AgentSessionGroup, AgentSessionSort, AgentSessionView } from "../appearance/types";
 import { AgentSessionCard } from "./AgentSessionCard";
 import { AgentProviderIcon } from "./AgentProviderIcon";
@@ -10,13 +11,12 @@ import { AgentQuotaRings } from "./AgentQuotaRings";
 import type { AgentUsages } from "./usage";
 import { focusAgentWindow, type AgentSessionSummary } from "./api";
 import { arrangeSessions, isActivePhase, minutesAgo, modelLabel, sessionProject } from "./sessionList";
-import { shownEffort } from "./effortLabels";
-import { useEffortLabels } from "./useEffortLabels";
 import { SessionBody } from "./SessionBody";
 import { SessionElapsed } from "./SessionElapsed";
 import { SessionHostLabel } from "./SessionHostLabel";
 import { AGENT_PROVIDER_LABELS, getAgentPhaseLabel } from "./status";
 import { useScrollFade } from "./useScrollFade";
+import { useAgentListHeight } from "./useAgentListHeight";
 import { asksUser, sessionKey } from "./unseen";
 import { sessionLight } from "./sessionLight";
 import type { UnseenSessions } from "./useUnseenSessions";
@@ -36,9 +36,10 @@ const AGE_REFRESH_MS = 30_000;
  * except on an alert's card, where a finished or failed session shows up to three lines of it.
  */
 export function AgentSessionsPanel({
+  isOpen = true,
   sessions: listed,
   view = "list",
-  sort = "status",
+  sort = "recent",
   group = "computer",
   archiveMotion = "slide",
   cardEffects = "off",
@@ -52,7 +53,11 @@ export function AgentSessionsPanel({
   showUsage: usageOn = false,
   usages,
   approvals,
+  maxVisibleRows = Infinity,
+  onListHeightChange,
 }: {
+  /** False while the expanded island is closed, pausing the elapsed-time refresh timer. */
+  isOpen?: boolean;
   sessions: AgentSessionSummary[];
   /** Flat rows (the default), cards framed in their light, or one-line rows (AgentSessionCard). */
   view?: AgentSessionView;
@@ -81,18 +86,44 @@ export function AgentSessionsPanel({
   usages?: AgentUsages;
   /** Permission requests agents wait on; the page shows the first one alone. */
   approvals?: AgentApprovals;
+  /** Maximum session rows to fit before the list scrolls; used when reporting the list height. */
+  maxVisibleRows?: number;
+  /** Reports the measured unscaled height of the visible sessions and their group headings. */
+  onListHeightChange?: (height: number | null) => void;
 }) {
   const t = useTranslation();
   // An alert's session alone, kept current from the list; the list may leave it out (only
   // running sessions listed), and then it shows as the alert saw it.
-  const sessions = reveal ? [listed.find((session) => sessionKey(session) === reveal.key) ?? reveal.session] : listed;
+  const sessions = useMemo(
+    () => (reveal ? [listed.find((session) => sessionKey(session) === reveal.key) ?? reveal.session] : listed),
+    [listed, reveal],
+  );
   const showUsage = usageOn && !reveal;
   const [now, setNow] = useState(() => Date.now());
-  const effortLabels = useEffortLabels();
   const [notFoundId, setNotFoundId] = useState<string | null>(null);
   // Fade out an end of the list that has more sessions past it, rather than cutting a row in half.
-  const list = useScrollFade<HTMLUListElement>(sessions);
+  const scrollKey = useMemo(() => ({ sessions, view, sort, group, maxVisibleRows }), [sessions, view, sort, group, maxVisibleRows]);
+  const list = useScrollFade<HTMLUListElement>(scrollKey);
+  const setFadeElement = list.ref;
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const setListRef = useCallback((node: HTMLUListElement | null) => {
+    listRef.current = node;
+    setFadeElement(node);
+  }, [setFadeElement]);
   const motion = useArchiveMotion(list.element, removal, archiveMotion);
+  useAgentListHeight(listRef, {
+    active: Boolean(onListHeightChange) && !reveal && !approvals?.current && sessions.length > 0,
+    maxVisibleRows,
+    sessions,
+    view,
+    sort,
+    group,
+    hostDisplay,
+    showActivity,
+    showElapsed,
+    showModel,
+    onHeightChange: onListHeightChange,
+  });
   const cardRef = useRef<HTMLLIElement>(null);
   const measure = reveal?.measure;
   const cardKey = reveal?.key;
@@ -109,9 +140,13 @@ export function AgentSessionsPanel({
   }, [measure, cardKey]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), AGE_REFRESH_MS);
+    if (!isOpen) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, AGE_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!notFoundId) return;
@@ -125,7 +160,8 @@ export function AgentSessionsPanel({
     // A session on another computer runs in a terminal tab or editor window connected to it
     // (a WezTerm SSH tab, VS Code Remote): found by title and folder only, as its process and
     // session id mean nothing here.
-    void focusAgentWindow(session.provider, session.cwd, session.title, session.remoteHost ? "" : session.sessionId)
+    const opening = session.pluginId ? (session.pluginAction ? runPluginAction(session.pluginId, session.pluginAction).then(() => true) : Promise.resolve(false)) : focusAgentWindow(session.provider, session.cwd, session.title, session.remoteHost ? "" : session.sessionId);
+    void opening
       .then((found) => {
         if (!found) setNotFoundId(session.sessionId);
       })
@@ -167,7 +203,7 @@ export function AgentSessionsPanel({
     <section className="agent-sessions" aria-label={t.agent.sessions.title}>
       {showUsage && <AgentQuotaRings usages={usages} />}
       <ul
-        ref={list.ref}
+        ref={setListRef}
         className={`agent-sessions__list${view === "list" ? "" : ` agent-sessions__list--${view}`}${removal && !reveal ? " agent-sessions__list--archivable" : ""}`}
         data-fade-top={list.fade.top || undefined}
         data-fade-bottom={list.fade.bottom || undefined}
@@ -185,7 +221,7 @@ export function AgentSessionsPanel({
           ...members.map((session) => {
           const project = sessionProject(session.cwd);
           const title = session.title ?? project ?? AGENT_PROVIDER_LABELS[session.provider];
-          const model = modelLabel(session.model, shownEffort(session.provider, session.effort, effortLabels));
+          const model = modelLabel(session.model, session.effort);
           const mode = session.permissionMode && session.permissionMode !== "default" ? t.agent.sessions.permissionModes[session.permissionMode] : null;
           const key = sessionKey(session);
           const notFound = notFoundId === session.sessionId
@@ -281,7 +317,7 @@ export function AgentSessionsPanel({
                       <span className="agent-session__host agent-session__host--unknown" aria-hidden="true" />
                     )}
                     {/* Last on the line, so the provider icons line up however long the status is. */}
-                    <AgentProviderIcon provider={session.provider} size={14} />
+                    <AgentProviderIcon provider={session.provider} pluginId={session.pluginId} size={14} />
                   </span>
                   {cardReply ? (
                     <span className="agent-session__message agent-session__message--card">{cardReply}</span>

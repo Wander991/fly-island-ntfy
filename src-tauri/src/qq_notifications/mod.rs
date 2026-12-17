@@ -11,12 +11,11 @@ use serde::Serialize;
 use std::{
     sync::{mpsc, Arc, Mutex, OnceLock},
     thread,
-    time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 use windows::UI::Notifications::Management::{
-    UserNotificationListener, UserNotificationListenerAccessStatus,
+    UserNotificationListenerAccessStatus,
 };
 
 use history::NotificationBuffer;
@@ -182,35 +181,29 @@ pub fn clear_qq_notifications() -> Result<NotificationSnapshot, String> {
     Ok(snapshot)
 }
 
+/// Opening one contact's messages reads them all: clears that contact's (or group's)
+/// notifications and keeps everyone else's.
+#[tauri::command]
+pub fn dismiss_qq_contact(title: String) -> Result<NotificationSnapshot, String> {
+    let service = service()?;
+    let (snapshot, changed) = {
+        let mut state = service.state.lock().map_err(|_| "QQ 通知状态不可用。")?;
+        let changed = state.buffer.dismiss_contact(&title);
+        if changed {
+            state.snapshot.items = state.buffer.items.clone();
+            state.snapshot.revision += 1;
+        }
+        (state.snapshot.clone(), changed)
+    };
+    if changed {
+        publish(service, snapshot.clone(), None);
+    }
+    Ok(snapshot)
+}
+
 #[tauri::command]
 pub async fn request_qq_notification_access(app: AppHandle) -> Result<String, String> {
-    let (sender, receiver) = mpsc::sync_channel(1);
-    app.run_on_main_thread(move || {
-        let operation = (|| {
-            let listener = UserNotificationListener::Current()?;
-            let access = listener.GetAccessStatus()?;
-            let operation = if access == UserNotificationListenerAccessStatus::Unspecified {
-                Some(listener.RequestAccessAsync()?)
-            } else {
-                None
-            };
-            windows::core::Result::Ok((access, operation))
-        })();
-        let _ = sender.send(operation);
-    })
-    .map_err(|error| format!("无法发起通知授权：{error}"))?;
-    let (access, operation) =
-        tauri::async_runtime::spawn_blocking(move || receiver.recv_timeout(Duration::from_secs(5)))
-            .await
-            .map_err(|error| format!("通知授权线程失败：{error}"))?
-            .map_err(|error| format!("无法发起通知授权：{error}"))?
-            .map_err(|error| format!("无法请求 Windows 通知权限：{error}"))?;
-    let access = match operation {
-        Some(operation) => operation
-            .await
-            .map_err(|error| format!("Windows 通知授权失败：{error}"))?,
-        None => access,
-    };
+    let access = crate::win32::notification_access::request(&app).await?;
     let _ = service()?.wake.try_send(());
     Ok(match access {
         UserNotificationListenerAccessStatus::Allowed => "allowed",
@@ -271,6 +264,7 @@ macro_rules! tauri_commands {
             crate::qq_notifications::request_qq_notification_access,
             crate::qq_notifications::open_qq_notification_settings,
             crate::qq_notifications::clear_qq_notifications,
+            crate::qq_notifications::dismiss_qq_contact,
             crate::qq_notifications::open_qq,
         ] $($rest)*)
     };

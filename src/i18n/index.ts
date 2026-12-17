@@ -2,14 +2,20 @@ import { createContext, createElement, useCallback, useContext, useEffect, useMe
 import type { LocaleCode, Translations } from "./types";
 import zhCN from "./locales/zh-CN.ts";
 import en from "./locales/en.ts";
+import es from "./locales/es.ts";
+import ja from "./locales/ja.ts";
+import ko from "./locales/ko.ts";
 
 export type { LocaleCode, Translations };
 
-export const LOCALE_STORAGE_KEY = "focusd-island-locale";
+export const LOCALE_STORAGE_KEY = "fly-island-locale";
 
 export const TRANSLATIONS: Record<LocaleCode, Translations> = {
   "zh-CN": zhCN,
   en,
+  es,
+  ja,
+  ko,
 };
 
 export const LOCALE_CODES = Object.keys(TRANSLATIONS) as LocaleCode[];
@@ -77,7 +83,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   }, []);
   const value = useMemo(() => ({ locale, setLocale }), [locale, setLocale]);
 
-  useEffect(() => { document.documentElement.lang = locale; }, [locale]);
+  useEffect(() => { document.documentElement.lang = TRANSLATIONS[locale].localeTag; }, [locale]);
   useEffect(() => {
     const syncLocale = (event: StorageEvent) => {
       if (event.key === LOCALE_STORAGE_KEY || event.key === null) updateLocale(loadLocale());
@@ -94,6 +100,7 @@ export function useLocale() {
   return useContext(LocaleContext);
 }
 
-export function useTranslation() {
-  return useContext(TranslationContext);
+export function useTranslation(locale?: LocaleCode) {
+  const current = useContext(TranslationContext);
+  return locale ? TRANSLATIONS[locale] : current;
 }

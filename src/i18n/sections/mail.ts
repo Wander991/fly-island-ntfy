@@ -1,4 +1,7 @@
 export type MailText = {
+  copyOtp: (code: string) => string;
+  otpCopied: string;
+  copyOtpFailed: string;
   savePreferencesFailed: string;
   desktopConnect: string;
   desktopRead: string;
@@ -18,9 +21,6 @@ export type MailText = {
   emptyHtml: string;
   emptyText: string;
   notice: string;
-  remoteImages: string;
-  loadRemoteImages: string;
-  remoteImagesBlocked: (count: number) => string;
   receive: string;
   pause: string;
   resume: string;
@@ -72,6 +72,9 @@ export type MailText = {
 };
 
 export const zhCN: MailText = {
+  copyOtp: (code) => `复制验证码 ${code}`,
+  otpCopied: "验证码已复制",
+  copyOtpFailed: "验证码复制失败，请重试。",
   savePreferencesFailed: "无法保存邮箱连接偏好，下次启动可能需要重新连接。",
   desktopConnect: "请在 Windows 桌面版中连接邮箱。",
   desktopRead: "请在 Windows 桌面版中阅读邮件。",
@@ -91,9 +94,6 @@ export const zhCN: MailText = {
   emptyHtml: "这封邮件没有可显示的文字，请在网页中查看。",
   emptyText: "这封邮件没有文字正文。",
   notice: "仅预览，不自动标为已读 · 附件请在网页查看",
-  remoteImages: "远程图片",
-  loadRemoteImages: "显示图片",
-  remoteImagesBlocked: (count: number) => `已阻止 ${count} 张远程图片`,
   receive: "接收邮箱",
   pause: "暂停接收邮件",
   resume: "接收邮件",
@@ -145,6 +145,9 @@ export const zhCN: MailText = {
 };
 
 export const en: MailText = {
+  copyOtp: (code) => `Copy verification code ${code}`,
+  otpCopied: "Verification code copied",
+  copyOtpFailed: "Couldn't copy the verification code. Try again.",
   savePreferencesFailed: "Could not save mail preferences. You may need to reconnect next time.",
   desktopConnect: "Use the Windows desktop app to connect your mailbox.",
   desktopRead: "Use the Windows desktop app to read mail.",
@@ -164,9 +167,6 @@ export const en: MailText = {
   emptyHtml: "No text to display. View this email in your browser.",
   emptyText: "This email has no text body.",
   notice: "Preview only, stays unread · View attachments in your browser",
-  remoteImages: "Remote images",
-  loadRemoteImages: "Show images",
-  remoteImagesBlocked: (count: number) => `${count} remote image${count === 1 ? "" : "s"} blocked`,
   receive: "Receive mail",
   pause: "Pause mail notifications",
   resume: "Receive mail notifications",

@@ -1,12 +1,14 @@
+import { zhCN as deviceBattery } from "../sections/deviceBattery.ts";
+import * as externalStorage from "../sections/externalStorage.ts";
 import type { Translations } from "../types";
 import * as common from "../sections/common.ts";
 import * as messages from "../sections/messages.ts";
-import * as ntfy from "../sections/ntfy.ts";
 import * as qq from "../sections/qq.ts";
 import * as wechat from "../sections/wechat.ts";
 import * as mail from "../sections/mail.ts";
 import * as translator from "../sections/translator.ts";
 import * as island from "../sections/island.ts";
+import * as battery from "../sections/battery.ts";
 import * as agent from "../sections/agent.ts";
 import * as notebook from "../sections/notebook.ts";
 import * as archive from "../sections/archive.ts";
@@ -14,6 +16,12 @@ import * as music from "../sections/music.ts";
 import * as todo from "../sections/todo.ts";
 import * as clipboard from "../sections/clipboard.ts";
 import * as fileShelf from "../sections/fileShelf.ts";
+import * as eyeCare from "../sections/eyeCare.ts";
+import * as offWorkCountdown from "../sections/offWorkCountdown.ts";
+import * as forecast from "../sections/forecast.ts";
+import * as pluginPanel from "../sections/pluginPanel.ts";
+import * as screenshot from "../sections/screenshot.ts";
+import * as ntfy from "../sections/ntfy.ts";
 import * as settings from "../sections/settings/index.ts";
 
 const zhCN: Translations = {
@@ -22,13 +30,13 @@ const zhCN: Translations = {
 
   common: common.zhCN,
   messages: messages.zhCN,
-  ntfy: ntfy.zhCN,
   qq: qq.zhCN,
   wechat: wechat.zhCN,
   mail: mail.zhCN,
   translator: translator.zhCN,
 
   island: island.zhCN,
+  battery: battery.zhCN,
 
   agent: agent.zhCN,
 
@@ -46,6 +54,17 @@ const zhCN: Translations = {
   clipboard: clipboard.zhCN,
 
   fileShelf: fileShelf.zhCN,
+
+  pluginPanel: pluginPanel.zhCN,
+  eyeCare: eyeCare.zhCN,
+  deviceBattery,
+  forecast: forecast.zhCN,
+  externalStorage: externalStorage.zhCN,
+  offWorkCountdown: offWorkCountdown.zhCN,
+
+  screenshot: screenshot.zhCN,
+
+  ntfy: ntfy.zhCN,
 
   settings: settings.zhCN,
 };

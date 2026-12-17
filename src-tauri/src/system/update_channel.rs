@@ -10,6 +10,8 @@ use serde::Serialize;
 use tauri::{ipc::Channel, AppHandle, Url};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use super::github_sources::{self, Route};
+
 const STABLE_MANIFEST: &str = "releases/latest/download/latest.json";
 const BETA_MANIFEST: &str = "releases/download/beta-channel/latest.json";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
@@ -107,22 +109,125 @@ pub async fn updater_check(
     app: AppHandle,
     channel: String,
     proxy: Option<String>,
+    allow_downgrade: Option<bool>,
 ) -> Result<Option<UpdateInfo>, String> {
-    let endpoints = channel_endpoints(&configured_endpoints(&app)?, &channel)?;
+    let start = std::time::Instant::now();
+    let using_proxy = proxy.is_some();
+    let result = check_update(&app, &channel, proxy, allow_downgrade).await;
+    let reason = match &result {
+        Ok(Some(_)) => "available",
+        Ok(None) => "no_update",
+        Err(error) if error.contains("valid release JSON") => "manifest_unavailable",
+        Err(error) if error.contains("timed out") => "timeout",
+        Err(_) => "check_failed",
+    };
+    let target = match channel.as_str() { "stable" => "stable", "beta" => "beta", _ => "invalid" };
+    let version = result.as_ref().ok().and_then(Option::as_ref).map_or("none", |info| info.version.as_str());
+    crate::app_log::event(crate::app_log::Category::Update, "check", &[("reason", reason), ("channel", target),
+        ("version", version), ("proxy_configured", &using_proxy.to_string()), ("elapsed_ms", &start.elapsed().as_millis().to_string())]);
+    result
+}
+
+/// The endpoints split into the groups that must be read in turn: the beta manifests before the
+/// stable ones, so a faster stable mirror never hides a beta from a beta user.
+fn endpoint_groups(endpoints: &[Url]) -> Vec<Vec<String>> {
+    let (beta, stable): (Vec<_>, Vec<_>) = endpoints.iter().map(Url::to_string).partition(|url| url.ends_with(BETA_MANIFEST));
+    [beta, stable].into_iter().filter(|group| !group.is_empty()).collect()
+}
+
+/// How many addresses of each group to read in order: GitHub and the first mirrors.
+/// The updater reads them one after another, each with `CHECK_TIMEOUT`, so every mirror
+/// would keep a failing check going for minutes.
+const FALLBACK_PER_GROUP: usize = 3;
+
+/// The addresses to read sequentially, group by group in their listed order.
+pub(crate) fn fallback_order(groups: &[Vec<String>]) -> Vec<String> {
+    groups.iter().flat_map(|group| group.iter().take(FALLBACK_PER_GROUP).cloned()).collect()
+}
+
+/// The sequential passes `check_update` tries without racing every site in parallel.
+/// When a system proxy is configured, try the origin addresses through it first so a working VPN
+/// never touches third-party mirrors; if that fails, fall back directly to mirrors and then origin.
+pub(crate) fn check_passes(groups: &[Vec<String>], proxy: Option<String>) -> Vec<(Vec<String>, Option<String>)> {
+    let Some(proxy) = proxy else {
+        return vec![(fallback_order(groups), None)];
+    };
+    let origins: Vec<String> = groups
+        .iter()
+        .flat_map(|group| group.iter().filter(|url| !github_sources::is_mirror(url)).cloned())
+        .collect();
+    let direct: Vec<String> = groups
+        .iter()
+        .flat_map(|group| {
+            group
+                .iter()
+                .filter(|url| github_sources::is_mirror(url))
+                .take(FALLBACK_PER_GROUP.saturating_sub(1))
+                .cloned()
+                .chain(group.iter().filter(|url| !github_sources::is_mirror(url)).cloned())
+        })
+        .collect();
+    let mut passes = Vec::new();
+    if !origins.is_empty() {
+        passes.push((origins, Some(proxy)));
+    }
+    if !direct.is_empty() {
+        passes.push((direct, None));
+    }
+    passes
+}
+
+async fn check_with_endpoints(
+    app: &tauri::AppHandle,
+    endpoints: Vec<Url>,
+    proxy: Option<String>,
+    allow_downgrade: Option<bool>,
+) -> Result<Option<Update>, String> {
     let mut builder = app
         .updater_builder()
         .endpoints(endpoints)
         .map_err(|error| error.to_string())?
         .timeout(CHECK_TIMEOUT);
-    if let Some(proxy) = proxy {
-        builder = builder.proxy(Url::parse(&proxy).map_err(|error| error.to_string())?);
+    // Going back from a beta to the latest stable release: any other version is the update.
+    if allow_downgrade == Some(true) {
+        builder = builder.version_comparator(|current, update| update.version != current);
     }
-    let found = builder
+    // Without a proxy, turn off the one reqwest would otherwise pick up from the system on its own.
+    builder = match proxy {
+        Some(proxy) => builder.proxy(Url::parse(&proxy).map_err(|error| error.to_string())?),
+        None => builder.no_proxy(),
+    };
+    builder
         .build()
         .map_err(|error| error.to_string())?
         .check()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())
+}
+
+async fn check_update(app: &tauri::AppHandle, channel: &str, proxy: Option<String>, allow_downgrade: Option<bool>) -> Result<Option<UpdateInfo>, String> {
+    let endpoints = channel_endpoints(&configured_endpoints(app)?, channel)?;
+    let groups = endpoint_groups(&endpoints);
+    let mut last_error = String::from("No update endpoints configured");
+    let mut found = None;
+    let mut succeeded = false;
+    for (urls, pass_proxy) in check_passes(&groups, proxy) {
+        let parsed = urls
+            .iter()
+            .map(|url| Url::parse(url).map_err(|error| error.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        match check_with_endpoints(app, parsed, pass_proxy, allow_downgrade).await {
+            Ok(update) => {
+                found = update;
+                succeeded = true;
+                break;
+            }
+            Err(error) => last_error = error,
+        }
+    }
+    if !succeeded {
+        return Err(last_error);
+    }
 
     let info = found.as_ref().map(|update| UpdateInfo {
         version: update.version.clone(),
@@ -133,17 +238,49 @@ pub async fn updater_check(
     Ok(info)
 }
 
+/// Where the update package can come from: the address the manifest names, then the same file
+/// through each mirror. The bytes are still checked against the manifest's signature, so a mirror
+/// cannot substitute a different package.
+pub(crate) fn package_urls(download_url: &Url) -> Vec<Url> {
+    github_sources::mirrored(download_url.as_str()).iter().filter_map(|url| Url::parse(url).ok()).collect()
+}
+
+/// The package's routes in sequential order, without parallel mirror probing.
+fn package_routes(update: &Update) -> Vec<Route> {
+    let urls: Vec<String> = package_urls(&update.download_url).iter().map(ToString::to_string).collect();
+    let proxy = super::updater::get_updater_proxy();
+    github_sources::sequential_routes(&urls, proxy.as_deref())
+}
+
+/// Downloads the package from the first route that delivers it; the error is the last one tried.
+async fn download_package(update: &Update, on_event: &Channel<DownloadEvent>) -> Result<Vec<u8>, String> {
+    let mut last_error = String::from("No download source");
+    for route in package_routes(update) {
+        let mut candidate = update.clone();
+        let (Ok(url), Ok(proxy)) = (Url::parse(&route.url), route.proxy.as_deref().map(Url::parse).transpose()) else { continue };
+        candidate.download_url = url;
+        candidate.no_proxy = proxy.is_none();
+        candidate.proxy = proxy;
+        candidate.timeout = Some(DOWNLOAD_TIMEOUT);
+        // Each attempt reports its own Started, so the progress restarts from zero.
+        match candidate
+            .download(progress(on_event), || {
+                let _ = on_event.send(DownloadEvent::Finished);
+            })
+            .await
+        {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => last_error = error.to_string(),
+        }
+    }
+    Err(last_error)
+}
+
 /// Downloads the pending update without installing it.
 #[tauri::command]
 pub async fn updater_download(on_event: Channel<DownloadEvent>) -> Result<(), String> {
-    let mut update = pending()?.clone().ok_or("No update to download")?;
-    update.timeout = Some(DOWNLOAD_TIMEOUT);
-    let bytes = update
-        .download(progress(&on_event), || {
-            let _ = on_event.send(DownloadEvent::Finished);
-        })
-        .await
-        .map_err(|error| error.to_string())?;
+    let update = pending()?.clone().ok_or("No update to download")?;
+    let bytes = download_package(&update, &on_event).await?;
     *downloaded()? = Some(bytes);
     Ok(())
 }
@@ -152,18 +289,13 @@ pub async fn updater_download(on_event: Channel<DownloadEvent>) -> Result<(), St
 /// already did. On Windows the installer exits the app and relaunches it.
 #[tauri::command]
 pub async fn updater_install(on_event: Channel<DownloadEvent>) -> Result<(), String> {
-    let mut update = pending()?.take().ok_or("No update to install")?;
+    let update = pending()?.take().ok_or("No update to install")?;
     if let Some(bytes) = downloaded()?.take() {
         let _ = on_event.send(DownloadEvent::Finished);
         return update.install(bytes).map_err(|error| error.to_string());
     }
-    update.timeout = Some(DOWNLOAD_TIMEOUT);
-    update
-        .download_and_install(progress(&on_event), || {
-            let _ = on_event.send(DownloadEvent::Finished);
-        })
-        .await
-        .map_err(|error| error.to_string())
+    let bytes = download_package(&update, &on_event).await?;
+    update.install(bytes).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -200,6 +332,43 @@ mod tests {
         let configured = urls(&["https://example.com/update.json"]);
         assert!(channel_endpoints(&configured, "beta").is_err());
         assert!(channel_endpoints(&configured, "nightly").is_err());
+    }
+
+    #[test]
+    fn packages_try_the_manifest_address_first_then_each_mirror() {
+        let url = Url::parse("https://github.com/o/r/releases/download/v1/app-setup.exe").expect("url");
+        let candidates: Vec<String> = package_urls(&url).iter().map(ToString::to_string).collect();
+        assert_eq!(
+            candidates,
+            [
+                "https://github.com/o/r/releases/download/v1/app-setup.exe",
+                "https://ghfast.top/https://github.com/o/r/releases/download/v1/app-setup.exe",
+                "https://gh-proxy.com/https://github.com/o/r/releases/download/v1/app-setup.exe",
+            ]
+        );
+    }
+
+    #[test]
+    fn check_passes_try_proxied_origins_before_direct_mirrors() {
+        let beta = "https://github.com/o/r/releases/download/beta-channel/latest.json";
+        let beta_mirror = format!("https://gh-proxy.com/{beta}");
+        let stable = "https://github.com/o/r/releases/latest/download/latest.json";
+        let stable_mirror = format!("https://gh-proxy.com/{stable}");
+        let groups = vec![
+            vec![beta.to_owned(), beta_mirror.clone()],
+            vec![stable.to_owned(), stable_mirror.clone()],
+        ];
+        assert_eq!(
+            check_passes(&groups, None),
+            vec![(vec![beta.to_owned(), beta_mirror.clone(), stable.to_owned(), stable_mirror.clone()], None)]
+        );
+        assert_eq!(
+            check_passes(&groups, Some("http://p:1".into())),
+            vec![
+                (vec![beta.to_owned(), stable.to_owned()], Some("http://p:1".into())),
+                (vec![beta_mirror, beta.to_owned(), stable_mirror, stable.to_owned()], None),
+            ]
+        );
     }
 
     #[test]

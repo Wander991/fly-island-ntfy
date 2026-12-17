@@ -1,4 +1,22 @@
 export type ClipboardText = {
+  pinWindow: string;
+  unpinWindow: string;
+  moveWindow: string;
+  closeWindow: string;
+  windowActionFailed: string;
+  selectEntries: string;
+  selectItem: (preview: string) => string;
+  selectAll: string;
+  deselectAll: string;
+  finishSelection: string;
+  deleteSelected: (count: number) => string;
+  deleteFailed: string;
+  imagePreview: string;
+  contentPreview: string;
+  closePreview: string;
+  loadingImage: string;
+  previewFailed: string;
+  imageSize: (width: number, height: number) => string;
   title: string;
   favoriteCount: (count: number) => string;
   expandShortcut: string;
@@ -8,6 +26,11 @@ export type ClipboardText = {
   segments: string;
   all: string;
   favorites: string;
+  /** The type filter next to the tabs; pressing the active type again shows every type. */
+  kinds: string;
+  kindText: string;
+  kindImage: string;
+  kindFile: string;
   searchPlaceholder: string;
   searchLabel: string;
   clearSearch: string;
@@ -33,15 +56,37 @@ export type ClipboardText = {
 };
 
 export const zhCN: ClipboardText = {
+  pinWindow: "让窗口保持在最上面",
+  unpinWindow: "取消窗口置顶",
+  moveWindow: "拖动窗口",
+  closeWindow: "关闭剪贴板窗口",
+  windowActionFailed: "窗口操作失败，请重试",
+  selectEntries: "选择记录",
+  selectItem: (preview) => `选择记录：${preview}`,
+  selectAll: "全选（不含收藏）",
+  deselectAll: "取消全选",
+  finishSelection: "完成选择",
+  deleteSelected: (count) => `删除已选的 ${count} 条记录`,
+  deleteFailed: "删除失败，请再试一次",
+  imagePreview: "预览图片",
+  contentPreview: "完整剪贴板内容",
+  closePreview: "关闭预览",
+  loadingImage: "正在加载原图…",
+  previewFailed: "原图未能加载，暂时显示缩略图",
+  imageSize: (width, height) => `${width} × ${height} 像素`,
   title: "剪贴板历史",
   favoriteCount: (count) => `${count} 条收藏`,
-  expandShortcut: "展开快捷键",
+  expandShortcut: "剪贴板快捷键",
   clear: "清空",
   confirmClear: "确认清空",
   clearHistory: "清空剪贴板历史",
   segments: "剪贴板栏目",
   all: "全部",
   favorites: "收藏",
+  kinds: "按类型筛选",
+  kindText: "文字",
+  kindImage: "图片",
+  kindFile: "文件",
   searchPlaceholder: "搜索内容或备注",
   searchLabel: "搜索剪贴板内容或备注",
   clearSearch: "清除搜索",
@@ -67,15 +112,37 @@ export const zhCN: ClipboardText = {
 };
 
 export const en: ClipboardText = {
+  pinWindow: "Keep window on top",
+  unpinWindow: "Unpin window",
+  moveWindow: "Move window",
+  closeWindow: "Close clipboard window",
+  windowActionFailed: "Window action failed. Try again.",
+  selectEntries: "Select entries",
+  selectItem: (preview) => `Select entry: ${preview}`,
+  selectAll: "Select all (excl. favorites)",
+  deselectAll: "Deselect all",
+  finishSelection: "Done selecting",
+  deleteSelected: (count) => `Delete ${count} selected`,
+  deleteFailed: "Couldn't delete. Try again.",
+  imagePreview: "Preview image",
+  contentPreview: "Full clipboard content",
+  closePreview: "Close preview",
+  loadingImage: "Loading full image…",
+  previewFailed: "Full image unavailable. Showing thumbnail.",
+  imageSize: (width, height) => `${width} × ${height} px`,
   title: "Clipboard history",
   favoriteCount: (count) => (count === 1 ? "1 favorite" : `${count} favorites`),
-  expandShortcut: "Expand shortcut",
+  expandShortcut: "Clipboard shortcut",
   clear: "Clear",
   confirmClear: "Confirm clear",
   clearHistory: "Clear clipboard history",
   segments: "Clipboard tabs",
   all: "All",
   favorites: "Starred",
+  kinds: "Filter by type",
+  kindText: "Text",
+  kindImage: "Images",
+  kindFile: "Files",
   searchPlaceholder: "Search content or note",
   searchLabel: "Search clipboard content or note",
   clearSearch: "Clear search",

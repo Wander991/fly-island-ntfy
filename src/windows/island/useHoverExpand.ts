@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { listenIslandHover } from "./api";
 import type { IslandMode } from "./types";
+import { isIslandPickerOpen } from "../../lib/islandPicker";
 
 // Controls on the collapsed island that act on their own (message preview, mail,
 // music). Resting on them must not open the panel over them.
@@ -14,6 +15,7 @@ type HoverExpandOptions = {
    * opens QQ or WeChat, so hovering must not open the panel over it.
    */
   paused: boolean;
+  pickerOpen?: boolean;
   /** How long the panel stays open after the cursor leaves it. */
   collapseDelayMs: number;
   mode: IslandMode;
@@ -38,11 +40,12 @@ export function isEditingText() {
  * clicked inside. It stays open while a text field has focus or a button is held (a
  * drag that left the panel), and closes when that ends. A panel the cursor never
  * entered (opened by a shortcut or a settings preview) is left to its own closing.
- * Pressing cancels a pending open, so drags and clicks on the collapsed island work,
- * and hovering the collapsed island never takes focus from the app the user is typing
+ * Pressing cancels a pending open, so drags and clicks on the collapsed island work; so
+ * does scrolling over it, which switches what it shows (useCollapsedWheelSwitch).
+ * Hovering the collapsed island never takes focus from the app the user is typing
  * in (the expanded panel takes it while under the cursor, see useHoverFocus).
  */
-export function useHoverExpand({ enabled, delayMs, paused, collapseDelayMs, mode, isTucked, onExpand, onCollapse }: HoverExpandOptions) {
+export function useHoverExpand({ enabled, delayMs, paused, pickerOpen = false, collapseDelayMs, mode, isTucked, onExpand, onCollapse }: HoverExpandOptions) {
   const [isHovering, setIsHovering] = useState(false);
   const isHoveringRef = useRef(false);
   const modeRef = useRef(mode);
@@ -87,12 +90,19 @@ export function useHoverExpand({ enabled, delayMs, paused, collapseDelayMs, mode
     const release = () => {
       pressingRef.current = false;
     };
+    const scroll = () => {
+      if (modeRef.current !== "collapsed") return;
+      window.clearTimeout(expandTimerRef.current);
+      armedRef.current = false;
+    };
 
+    window.addEventListener("wheel", scroll, { capture: true, passive: true });
     window.addEventListener("pointerdown", press, true);
     window.addEventListener("pointerup", release, true);
     window.addEventListener("pointercancel", release, true);
     window.addEventListener("blur", release);
     return () => {
+      window.removeEventListener("wheel", scroll, true);
       window.removeEventListener("pointerdown", press, true);
       window.removeEventListener("pointerup", release, true);
       window.removeEventListener("pointercancel", release, true);
@@ -146,14 +156,15 @@ export function useHoverExpand({ enabled, delayMs, paused, collapseDelayMs, mode
   }, [delayMs, enabled, isHovering, isTucked, mode, onExpand, paused]);
 
   useEffect(() => {
-    if (!enabled || isHovering || mode !== "expanded" || !enteredRef.current) {
+    if (!enabled || pickerOpen || isHovering || mode !== "expanded" || !enteredRef.current) {
       return;
     }
 
     let timer: number | undefined;
     const close = () => {
+      if (isHoveringRef.current || modeRef.current !== "expanded") return;
       // Check again later rather than closing under a draft or a held drag.
-      if (pressingRef.current || isEditingText()) {
+      if (pressingRef.current || isEditingText() || isIslandPickerOpen()) {
         timer = window.setTimeout(close, Math.max(collapseDelayMs, 200));
         return;
       }
@@ -162,5 +173,5 @@ export function useHoverExpand({ enabled, delayMs, paused, collapseDelayMs, mode
 
     timer = window.setTimeout(close, collapseDelayMs);
     return () => window.clearTimeout(timer);
-  }, [collapseDelayMs, enabled, isHovering, mode, onCollapse]);
+  }, [collapseDelayMs, enabled, isHovering, mode, onCollapse, pickerOpen]);
 }

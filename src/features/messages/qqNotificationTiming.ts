@@ -1,5 +1,3 @@
-import { MESSAGE_PREVIEW_MS } from "./messagePreview";
-
 export type QQPreviewTiming = {
   burstStartedAt: number;
   lastArrivalAt: number;
@@ -8,14 +6,16 @@ export type QQPreviewTiming = {
 export function nextQQPreview(
   previous: QQPreviewTiming | null,
   now: number,
+  seconds = 5,
 ): { timing: QQPreviewTiming; expiresAt: number | null } {
+  const duration = seconds * 1_000;
   const burstStartedAt =
-    previous && now - previous.lastArrivalAt <= 5_000
+    previous && now - previous.lastArrivalAt <= duration
       ? previous.burstStartedAt
       : now;
-  const deadline = burstStartedAt + 10_000;
+  const deadline = burstStartedAt + 2 * duration;
   return {
     timing: { burstStartedAt, lastArrivalAt: now },
-    expiresAt: now < deadline ? Math.min(now + MESSAGE_PREVIEW_MS, deadline) : null,
+    expiresAt: now < deadline ? Math.min(now + duration, deadline) : null,
   };
 }

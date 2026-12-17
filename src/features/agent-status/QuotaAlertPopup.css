@@ -13,20 +13,21 @@
 }
 
 .agent-quota-alert--low .agent-quota-alert__icon {
-  color: #ff9f0a;
+  color: color-mix(in srgb, #c46a00 calc(var(--is-light) * 100%), #ff9f0a);
 }
 
 /* The session ring's "running" green. */
 .agent-quota-alert--reset .agent-quota-alert__icon {
-  color: #34c759;
+  color: var(--color-light-working);
 }
 
 .agent-quota-alert__text {
   min-width: 0;
   flex: 1;
   overflow: hidden;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--island-text-size);
+  font-weight: var(--island-text-weight);
+  line-height: var(--island-text-line-height);
   text-overflow: ellipsis;
   white-space: nowrap;
 }

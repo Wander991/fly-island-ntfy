@@ -10,6 +10,7 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+dist-web-demo
 src-tauri/target
 src-tauri/gen
 src-tauri/tauri.release.conf.json
@@ -40,3 +41,5 @@ src-tauri/tauri.release.conf.json
 *.sw?
 /demo.mp4
 *.vsix
+/artifacts/plugins/
+/plugins/**/target/

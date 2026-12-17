@@ -1,9 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardHistoryItem } from "./api";
+import { matchesKind, type ClipboardKindFilter } from "./kind.ts";
 
 export function useClipboardHistoryList(items: ClipboardHistoryItem[]) {
   const [query, setQuery] = useState("");
   const [clipboardView, setClipboardView] = useState<"all" | "favorites">("all");
+  const [kindFilter, setKindFilter] = useState<ClipboardKindFilter>("any");
+  const [renderedCount, setRenderedCount] = useState(20);
   const itemElementsRef = useRef<Map<string, HTMLElement>>(new Map());
   const itemPositionsRef = useRef<Map<string, DOMRect>>(new Map());
   const normalizedQuery = query.trim().toLowerCase();
@@ -11,14 +14,22 @@ export function useClipboardHistoryList(items: ClipboardHistoryItem[]) {
     () => items.filter((item) => item.favorite),
     [items],
   );
-  const viewedItems = clipboardView === "favorites" ? favoriteItems : items;
+  const viewedItems = useMemo(
+    () => (clipboardView === "favorites" ? favoriteItems : items).filter((item) => matchesKind(item, kindFilter)),
+    [clipboardView, favoriteItems, items, kindFilter],
+  );
   const filteredItems = useMemo(() => {
     if (!normalizedQuery) {
       return viewedItems;
     }
 
     return viewedItems.filter((item) => {
-      const haystack = [item.preview, item.text ?? "", item.note ?? ""]
+      const haystack = [
+        item.preview,
+        item.text ?? "",
+        item.files?.join(" ") ?? "",
+        item.note ?? "",
+      ]
         .join(" ")
         .toLowerCase();
 
@@ -71,11 +82,19 @@ export function useClipboardHistoryList(items: ClipboardHistoryItem[]) {
 
   return {
     query,
-    setQuery,
+    setQuery: (value: string) => { setQuery(value); setRenderedCount(20); },
     clipboardView,
-    setClipboardView,
+    setClipboardView: (value: "all" | "favorites") => { setClipboardView(value); setRenderedCount(20); },
+    kindFilter,
+    setKindFilter: (value: ClipboardKindFilter) => { setKindFilter(value); setRenderedCount(20); },
     favoriteItems,
     filteredItems,
+    renderedItems: filteredItems.slice(0, renderedCount),
+    onListScroll: (element: HTMLElement) => {
+      if (element.scrollHeight - element.scrollTop - element.clientHeight < 200) {
+        setRenderedCount((count) => Math.max(count, Math.min(filteredItems.length, count + 20)));
+      }
+    },
     itemElementsRef,
   };
 }

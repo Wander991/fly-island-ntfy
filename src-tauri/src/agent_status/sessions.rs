@@ -1,5 +1,5 @@
 //! Agent sessions for the island's Agent page, read straight from the Claude Code and Codex
-//! session files, so every recent session shows up whether or not it ran with FocuSD's hooks.
+//! session files, so every recent session shows up whether or not it ran with the island's hooks.
 //! Pure parsing only; reading and caching the files is in session_scan.rs. Both formats are
 //! undocumented, so anything unexpected is skipped rather than reported.
 
@@ -43,11 +43,19 @@ pub struct AgentSessionSummary {
     pub(super) reply_asks: bool,
     /// Last change of the session file, Unix milliseconds.
     pub(super) updated_at: i64,
+    /// Latest completion recorded by the agent, independent of later metadata writes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) last_completed_at: Option<i64>,
     /// The program the session runs in, when known (session_host.rs).
     pub(super) host: Option<SessionHost>,
     /// When the newest prompt was sent, Unix milliseconds; how long the current (or last) turn
     /// has run is counted from here. `None` when the prompt is not in the excerpt read.
     pub(super) turn_started_at: Option<i64>,
+    /// When the user last typed a prompt themself, Unix milliseconds: not a background task's
+    /// note, another session's message or a resumed turn, which Claude Code also writes as
+    /// prompts. Sounds and pop-ups announce only the end of the user's own tasks. `None` when no
+    /// typed prompt is in the excerpt read (and none was found before).
+    pub(super) owner_prompt_at: Option<i64>,
     /// That newest prompt, shortened like a title.
     pub(super) last_prompt: Option<String>,
     /// The tool the current turn called last; `None` once the turn is over.
@@ -75,6 +83,20 @@ pub struct AgentSessionSummary {
     pub(super) context_tokens: Option<u64>,
 }
 
+impl AgentSessionSummary {
+    /// A finished session with nothing known yet: the base the Cursor, Kimi Code and Hermes
+    /// readers fill in with `..AgentSessionSummary::blank(provider, id)`.
+    pub(super) fn blank(provider: &'static str, session_id: String) -> Self {
+        Self {
+            provider, session_id, cwd: None, title: None, model: None, effort: None, phase: "completed",
+            last_message: None, reply_marker: None, reply_asks: false, updated_at: 0, last_completed_at: None,
+            host: None, turn_started_at: None, owner_prompt_at: None, last_prompt: None, current_tool: None,
+            permission_mode: None, subagents: 0, background_tasks: 0, compacting: false, todos: None,
+            closed: false, remote_host: None, context_tokens: None,
+        }
+    }
+}
+
 /// Where the newest turn of a session stands, before the age of the file is considered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum TurnState {
@@ -94,6 +116,7 @@ const USER_BLOCKING_TOOLS: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
 /// What the end of a session file says. `None` fields were not found in the excerpt.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct SessionTail {
+    pub(super) last_completed_at: Option<i64>,
     pub(super) session_id: Option<String>,
     pub(super) cwd: Option<String>,
     pub(super) title: Option<String>,
@@ -106,6 +129,8 @@ pub(super) struct SessionTail {
     pub(super) state: TurnState,
     /// Timestamp of the newest prompt, Unix milliseconds.
     pub(super) turn_started_at: Option<i64>,
+    /// Timestamp of the newest prompt the user typed (`typed_by_user`), Unix milliseconds.
+    pub(super) owner_prompt_at: Option<i64>,
     pub(super) last_prompt: Option<String>,
     /// The newest tool call after the newest prompt, while the turn is still working.
     pub(super) current_tool: Option<ToolCall>,
@@ -190,6 +215,7 @@ pub(super) fn session_phase(state: TurnState, idle_ms: i64, stale_after_ms: i64)
 /// Reads a Claude Code transcript excerpt from its end.
 pub(super) fn parse_claude_tail(tail: &str) -> SessionTail {
     let mut result = SessionTail::default();
+    let mut stopped = false;
     // Read from the end, so a subagent's result comes before the call that started it.
     let mut answered = HashSet::new();
     // Background tasks seen ending; read from the end, so before the calls that started them.
@@ -212,6 +238,18 @@ pub(super) fn parse_claude_tail(tail: &str) -> SessionTail {
         }
         if result.cwd.is_none() {
             result.cwd = string_field(&record, "cwd");
+        }
+        if record["isSidechain"] == Value::Bool(true) {
+            continue;
+        }
+        if result.state == TurnState::Unknown && !stopped && kind == "system"
+            && record["subtype"] == "stop_hook_summary"
+        {
+            match record["preventedContinuation"].as_bool() {
+                Some(false) => stopped = true,
+                Some(true) => result.state = TurnState::Working,
+                None => {}
+            }
         }
         if !matches!(kind, "user" | "assistant") || record["isMeta"] == Value::Bool(true) {
             continue;
@@ -269,8 +307,41 @@ pub(super) fn parse_claude_tail(tail: &str) -> SessionTail {
                 result.turn_started_at = record["timestamp"].as_str().and_then(parse_timestamp_ms);
             }
         }
+        if result.owner_prompt_at.is_none()
+            && kind == "user"
+            && typed_by_user(&record)
+            && user_prompt_in_record(&record.to_string()).is_some()
+        {
+            result.owner_prompt_at = record["timestamp"].as_str().and_then(parse_timestamp_ms);
+        }
+    }
+    if stopped && result.state != TurnState::Failed {
+        result.state = TurnState::Done;
     }
     result.settle()
+}
+
+/// Notes Claude Code writes as prompts on its own, by their opening tag, for versions that do not
+/// mark a prompt's `turnOrigin` yet.
+const AUTOMATIC_PROMPT_TAGS: [&str; 3] =
+    ["<task-notification>", "<side-sessions-event>", "<ci-monitor-event>"];
+
+/// Whether a user record is a prompt the user typed. Claude Code marks each prompt's
+/// `turnOrigin`: "human" for typed ones; "task_notification", "host_synthetic", "sdk" or
+/// "auto_continuation" for the turns it starts by itself (a background task ended, another
+/// session reported or started this one, the app resumed a turn).
+fn typed_by_user(record: &Value) -> bool {
+    if let Some(origin) = record["turnOrigin"].as_str() {
+        return origin == "human";
+    }
+    let content = &record["message"]["content"];
+    let first_block = || {
+        content
+            .as_array()
+            .and_then(|blocks| blocks.iter().find_map(|block| block["text"].as_str()))
+    };
+    let text = content.as_str().or_else(first_block).unwrap_or_default().trim_start();
+    !AUTOMATIC_PROMPT_TAGS.iter().any(|tag| text.starts_with(tag))
 }
 
 fn claude_turn_state(kind: &str, record: &Value) -> TurnState {
@@ -323,7 +394,12 @@ pub(super) fn claude_model_label(model: &str) -> String {
 
 /// Reads a Codex rollout excerpt from its end. The session id and folder come from the
 /// `session_meta` record on the first line (see `parse_codex_meta`).
+#[cfg(test)]
 pub(super) fn parse_codex_tail(tail: &str) -> SessionTail {
+    parse_codex_tail_with_state(tail, TurnState::Unknown)
+}
+
+pub(super) fn parse_codex_tail_with_state(tail: &str, fallback: TurnState) -> SessionTail {
     let mut result = SessionTail::default();
     for record in tail
         .lines()
@@ -333,6 +409,15 @@ pub(super) fn parse_codex_tail(tail: &str) -> SessionTail {
         let payload = &record["payload"];
         let kind = record["type"].as_str().unwrap_or_default();
         let payload_kind = payload["type"].as_str().unwrap_or_default();
+        if kind == "response_item" && payload_kind == "message" && payload["role"] == "user" {
+            if result.last_prompt.is_none() {
+                result.last_prompt = codex_user_prompt(&record.to_string());
+            }
+            let time = record["timestamp"].as_str().and_then(parse_timestamp_ms);
+            result.turn_started_at = result.turn_started_at.or(time);
+            result.owner_prompt_at = result.owner_prompt_at.or(time);
+            if result.state == TurnState::Unknown { result.state = TurnState::Working; }
+        }
         if kind == "turn_context" {
             if result.model.is_none() {
                 result.model = string_field(payload, "model");
@@ -363,6 +448,9 @@ pub(super) fn parse_codex_tail(tail: &str) -> SessionTail {
         if result.context_tokens.is_none() && payload_kind == "token_count" {
             result.context_tokens = payload["info"]["last_token_usage"]["total_tokens"].as_u64();
         }
+        if result.last_completed_at.is_none() && payload_kind == "task_complete" {
+            result.last_completed_at = record["timestamp"].as_str().and_then(parse_timestamp_ms);
+        }
         if result.last_prompt.is_none() && payload_kind == "user_message" {
             result.last_prompt = payload["message"].as_str().and_then(prompt_title);
         }
@@ -379,6 +467,10 @@ pub(super) fn parse_codex_tail(tail: &str) -> SessionTail {
         if result.turn_started_at.is_none() && matches!(payload_kind, "user_message" | "task_started") {
             result.turn_started_at = record["timestamp"].as_str().and_then(parse_timestamp_ms);
         }
+        // Codex writes a user message only for what the user typed.
+        if result.owner_prompt_at.is_none() && payload_kind == "user_message" {
+            result.owner_prompt_at = record["timestamp"].as_str().and_then(parse_timestamp_ms);
+        }
         if result.state == TurnState::Unknown {
             result.state = match payload_kind {
                 "task_complete" if !payload["error"].is_null() => TurnState::Failed,
@@ -388,6 +480,7 @@ pub(super) fn parse_codex_tail(tail: &str) -> SessionTail {
             };
         }
     }
+    if result.state == TurnState::Unknown { result.state = fallback; }
     result.settle()
 }
 
@@ -396,13 +489,14 @@ pub(super) fn parse_codex_tail(tail: &str) -> SessionTail {
 /// the hooks report), so listing them would add sessions no hook ever updates. A user's session
 /// has a plain `source` ("cli", "vscode", "exec", ...) or `{"custom": ...}`.
 pub(super) fn parse_codex_meta(first_line: &str) -> Option<(String, Option<String>)> {
-    let record = serde_json::from_str::<Value>(first_line).ok()?;
+    let record = serde_json::from_str::<Value>(first_line.trim_start_matches('\u{feff}')).ok()?;
     if record["type"] != "session_meta" {
         return None;
     }
     let payload = &record["payload"];
     let source = &payload["source"];
-    if source.get("subagent").is_some() || source.get("internal").is_some() {
+    if source.get("subagent").is_some() || source.get("internal").is_some()
+        || matches!(source.as_str(), Some("subagent" | "internal")) {
         return None;
     }
     let id = string_field(payload, "id").or_else(|| string_field(payload, "session_id"))?;
@@ -412,7 +506,7 @@ pub(super) fn parse_codex_meta(first_line: &str) -> Option<(String, Option<Strin
 /// Where a Codex session started ("Codex Desktop", "codex_cli_rs", ...), from the
 /// `session_meta` record on the first line of its rollout.
 pub(super) fn codex_originator(first_line: &str) -> Option<String> {
-    let record = serde_json::from_str::<Value>(first_line).ok()?;
+    let record = serde_json::from_str::<Value>(first_line.trim_start_matches('\u{feff}')).ok()?;
     (record["type"] == "session_meta")
         .then(|| string_field(&record["payload"], "originator"))
         .flatten()
@@ -420,15 +514,21 @@ pub(super) fn codex_originator(first_line: &str) -> Option<String> {
 
 /// The first prompt the user typed in a Codex rollout line, if this line is one.
 pub(super) fn codex_user_prompt(line: &str) -> Option<String> {
-    if !line.contains("\"user_message\"") {
+    if !line.contains("\"user_message\"") && !line.contains("\"user\"") {
         return None;
     }
     let record = serde_json::from_str::<Value>(line).ok()?;
     let payload = &record["payload"];
-    (record["type"] == "event_msg" && payload["type"] == "user_message")
-        .then(|| payload["message"].as_str())
-        .flatten()
-        .and_then(super::title::prompt_title)
+    if record["type"] == "event_msg" && payload["type"] == "user_message" {
+        return payload["message"].as_str().and_then(prompt_title);
+    }
+    if record["type"] == "response_item" && payload["type"] == "message" && payload["role"] == "user" {
+        let text = payload["content"].as_array()?.iter()
+            .filter(|block| block["type"] == "input_text")
+            .filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n");
+        return prompt_title(&text);
+    }
+    None
 }
 
 /// The `cwd` a Claude Code transcript line records, if it has one.

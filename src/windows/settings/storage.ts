@@ -1,14 +1,17 @@
 import { readString, writeJson, writeString } from "../../lib/storage.ts";
+import type { PanelPreviewMode } from "./panelPreview";
+export { parsePanelPreview } from "./panelPreview.ts";
+export type { PanelPreviewMode } from "./panelPreview";
 
 // Whether settings open in their own window instead of as a page of the island.
-export const DETACHED_SETTINGS_STORAGE_KEY = "focusd-island-detached-settings";
+export const DETACHED_SETTINGS_STORAGE_KEY = "fly-island-detached-settings";
 
 export function loadDetachedSettings(): boolean {
-  return readString(DETACHED_SETTINGS_STORAGE_KEY) === "true";
+  return readString(DETACHED_SETTINGS_STORAGE_KEY) !== "false";
 }
 
 /** Told within the window that saved the choice; other windows get a storage event. */
-export const DETACHED_SETTINGS_CHANGED_EVENT = "focusd-detached-settings-changed";
+export const DETACHED_SETTINGS_CHANGED_EVENT = "fly-island-detached-settings-changed";
 
 /** Returns false when the choice could not be stored. */
 export function saveDetachedSettings(detached: boolean): boolean {
@@ -17,17 +20,33 @@ export function saveDetachedSettings(detached: boolean): boolean {
   return true;
 }
 
+export const TRAY_VISIBLE_STORAGE_KEY = "fly-island-tray-visible";
+export const TRAY_VISIBLE_CHANGED_EVENT = "fly-island-tray-visible-changed";
+
+/** Only an explicit false hides the icon, including when storage is unavailable. */
+export function loadTrayVisible(): boolean {
+  return readString(TRAY_VISIBLE_STORAGE_KEY) !== "false";
+}
+
+/** Native visibility events may reach several windows; unchanged writes must not echo. */
+export function saveTrayVisible(visible: boolean): boolean {
+  const value = String(visible);
+  if (readString(TRAY_VISIBLE_STORAGE_KEY) === value) return true;
+  if (!writeString(TRAY_VISIBLE_STORAGE_KEY, value)) return false;
+  window.dispatchEvent(new Event(TRAY_VISIBLE_CHANGED_EVENT));
+  return true;
+}
+
 // Main island -> settings window request to reveal a section; survives the window being created.
-export const SETTINGS_FOCUS_STORAGE_KEY = "focusd-island-settings-focus";
+export const SETTINGS_FOCUS_STORAGE_KEY = "fly-island-settings-focus";
 
-export type SettingsFocusSection =
-  | "savePath" | "translation" | "music" | "mail" | "updates"
-  | "system" | "ntfy" | "wechatContent" | "agentProviders";
+export type SettingsFocusSection = "savePath" | "translation" | "music" | "mail" | "updates" | "plugins" | "devices" | "shelf"
+  | "system" | "ntfy" | "wechatContent" | "agentProviders"
+  | "agents" | "agentConnect" | "agentAlerts" | "sounds" | "agentApprovals" | `plugin:${string}`;
 
-const FOCUS_SECTIONS: readonly SettingsFocusSection[] = [
-  "savePath", "translation", "music", "mail", "updates",
-  "system", "ntfy", "wechatContent", "agentProviders",
-];
+export function isPluginSettingsFocus(value: unknown): value is `plugin:${string}` {
+  return typeof value === "string" && /^plugin:[a-z][a-z0-9.-]{0,99}$/.test(value);
+}
 
 export const FOCUS_REQUEST_MAX_AGE_MS = 10_000;
 
@@ -46,12 +65,11 @@ export function takeFocusRequest(): SettingsFocusSection | null {
       requestedAt?: unknown;
     };
 
-    const section = request.section;
-    return typeof section === "string" &&
-      (FOCUS_SECTIONS as readonly string[]).includes(section) &&
+    return (request.section === "savePath" || request.section === "translation" || request.section === "music" || request.section === "mail" || request.section === "updates" || request.section === "plugins" || request.section === "devices" || request.section === "shelf" ||
+      request.section === "agents" || request.section === "agentConnect" || request.section === "agentAlerts" || request.section === "sounds" || request.section === "agentApprovals" || isPluginSettingsFocus(request.section)) &&
       typeof request.requestedAt === "number" &&
       Date.now() - request.requestedAt < FOCUS_REQUEST_MAX_AGE_MS
-      ? (section as SettingsFocusSection)
+      ? request.section
       : null;
   } catch {
     return null;
@@ -68,7 +86,7 @@ export function requestSettingsFocus(section: SettingsFocusSection) {
 // Settings window -> island: put the island back at the top center of the primary
 // screen, as its own reset button does. The time makes every request a change that
 // fires a storage event, and lets a leftover from an earlier session be ignored.
-export const ISLAND_POSITION_RESET_STORAGE_KEY = "focusd-island-position-reset";
+export const ISLAND_POSITION_RESET_STORAGE_KEY = "fly-island-position-reset";
 
 const POSITION_RESET_MAX_AGE_MS = 5_000;
 
@@ -93,32 +111,11 @@ export function isFreshPositionReset(stored: string | null, now = Date.now()) {
 // Settings window -> island: show the island expanded or collapsed while a size slider
 // moves, so the change is visible. Each request carries a fresh time, which also makes
 // every write a change that fires a storage event in the island window.
-export const PANEL_PREVIEW_STORAGE_KEY = "focusd-island-panel-preview";
+export const PANEL_PREVIEW_STORAGE_KEY = "fly-island-panel-preview";
+export const LOCAL_PANEL_PREVIEW_EVENT = "fly-island-panel-preview-requested";
 
-export type PanelPreviewMode = "expanded" | "collapsed";
-
-// Requests older than this are leftovers from an earlier session, not a slider moving now.
-const PANEL_PREVIEW_MAX_AGE_MS = 2_000;
-
-export function requestPanelPreview(mode: PanelPreviewMode) {
-  writeJson(PANEL_PREVIEW_STORAGE_KEY, { mode, requestedAt: Date.now() });
-}
-
-/** The mode a stored preview request asks for, or null if it is malformed or stale. */
-export function parsePanelPreview(stored: string | null, now = Date.now()): PanelPreviewMode | null {
-  if (stored === null) {
-    return null;
-  }
-
-  try {
-    const request = JSON.parse(stored) as { mode?: unknown; requestedAt?: unknown };
-
-    return (request.mode === "expanded" || request.mode === "collapsed") &&
-      typeof request.requestedAt === "number" &&
-      now - request.requestedAt < PANEL_PREVIEW_MAX_AGE_MS
-      ? request.mode
-      : null;
-  } catch {
-    return null;
-  }
+export function requestPanelPreview(mode: PanelPreviewMode, { local = false, width }: { local?: boolean; width?: number } = {}) {
+  const request = JSON.stringify({ mode, width, requestedAt: Date.now() });
+  writeString(PANEL_PREVIEW_STORAGE_KEY, request);
+  if (local) window.dispatchEvent(new CustomEvent(LOCAL_PANEL_PREVIEW_EVENT, { detail: request }));
 }

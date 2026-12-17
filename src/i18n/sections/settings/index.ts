@@ -3,7 +3,9 @@ import type { SettingsModulesText } from "./modules";
 import type { SettingsMessageSourcesText } from "./messageSources";
 import type { SettingsResetAppearanceText } from "./resetAppearance";
 import type { SettingsCategoriesText } from "./categories";
+import type { SettingsPluginsText } from "./plugins";
 import type { SettingsBehaviorText } from "./behavior";
+import type { SettingsKeepVisibleText } from "./keepVisible";
 import type { SettingsTranslationText } from "./translation";
 import type { SettingsPositionText } from "./position";
 import type { SettingsExpandText } from "./expand";
@@ -18,14 +20,20 @@ import type { SettingsTodoText } from "./todo";
 import type { SettingsAgentText } from "./agent";
 import type { SettingsClipboardText } from "./clipboard";
 import type { SettingsColorsText } from "./colors";
+import type { SettingsAppearancePresetsText } from "./appearancePresets";
 import type { SettingsSaveText } from "./save";
 import type { SettingsSoundsText } from "./sounds";
+import type { SettingsDiagnosticsText } from "./diagnostics";
+import type { SettingsConfigTransferText } from "./configTransfer";
+import type { SettingsSearchText } from "./search";
 import * as fileShelf from "./fileShelf.ts";
 import * as modules from "./modules.ts";
 import * as messageSources from "./messageSources.ts";
 import * as resetAppearance from "./resetAppearance.ts";
 import * as categories from "./categories.ts";
+import * as plugins from "./plugins.ts";
 import * as behavior from "./behavior.ts";
+import * as keepVisible from "./keepVisible.ts";
 import * as translation from "./translation.ts";
 import * as position from "./position.ts";
 import * as expand from "./expand.ts";
@@ -40,10 +48,15 @@ import * as todo from "./todo.ts";
 import * as agent from "./agent.ts";
 import * as clipboard from "./clipboard.ts";
 import * as colors from "./colors.ts";
+import * as appearancePresets from "./appearancePresets.ts";
 import * as save from "./save.ts";
 import * as sounds from "./sounds.ts";
+import * as diagnostics from "./diagnostics.ts";
+import * as configTransfer from "./configTransfer.ts";
+import * as search from "./search.ts";
 
 export type SettingsText = {
+  configTransfer: SettingsConfigTransferText;
   fileShelf: SettingsFileShelfText;
   messageSources: SettingsMessageSourcesText;
 
@@ -52,8 +65,10 @@ export type SettingsText = {
   resetAppearance: SettingsResetAppearanceText;
 
   categories: SettingsCategoriesText;
+  plugins: SettingsPluginsText;
 
   behavior: SettingsBehaviorText;
+  keepVisible: SettingsKeepVisibleText;
 
   translation: SettingsTranslationText;
 
@@ -83,13 +98,17 @@ export type SettingsText = {
   clipboard: SettingsClipboardText;
 
   colors: SettingsColorsText;
+  appearancePresets: SettingsAppearancePresetsText;
 
 
   save: SettingsSaveText;
   sounds: SettingsSoundsText;
+  diagnostics: SettingsDiagnosticsText;
+  search: SettingsSearchText;
 };
 
 export const zhCN: SettingsText = {
+  configTransfer: configTransfer.zhCN,
   fileShelf: fileShelf.zhCN,
   messageSources: messageSources.zhCN,
 
@@ -98,8 +117,10 @@ export const zhCN: SettingsText = {
   resetAppearance: resetAppearance.zhCN,
 
   categories: categories.zhCN,
+  plugins: plugins.zhCN,
 
   behavior: behavior.zhCN,
+  keepVisible: keepVisible.zhCN,
 
   translation: translation.zhCN,
 
@@ -128,13 +149,17 @@ export const zhCN: SettingsText = {
   clipboard: clipboard.zhCN,
 
   colors: colors.zhCN,
+  appearancePresets: appearancePresets.zhCN,
 
 
   save: save.zhCN,
   sounds: sounds.zhCN,
+  diagnostics: diagnostics.zhCN,
+  search: search.zhCN,
 };
 
 export const en: SettingsText = {
+  configTransfer: configTransfer.en,
   fileShelf: fileShelf.en,
   messageSources: messageSources.en,
 
@@ -143,8 +168,10 @@ export const en: SettingsText = {
   resetAppearance: resetAppearance.en,
 
   categories: categories.en,
+  plugins: plugins.en,
 
   behavior: behavior.en,
+  keepVisible: keepVisible.en,
 
   translation: translation.en,
 
@@ -173,8 +200,11 @@ export const en: SettingsText = {
   clipboard: clipboard.en,
 
   colors: colors.en,
+  appearancePresets: appearancePresets.en,
 
 
   save: save.en,
   sounds: sounds.en,
+  diagnostics: diagnostics.en,
+  search: search.en,
 };

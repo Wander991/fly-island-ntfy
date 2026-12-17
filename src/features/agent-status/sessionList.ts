@@ -1,10 +1,10 @@
 import type { AgentSessionGroup, AgentSessionSort } from "../appearance/types";
-import type { AgentSessionSummary } from "./api";
+import type { AgentSessionSummary, NativeAgentProvider } from "./api";
 import { sessionLight, type SessionLight } from "./sessionLight.ts";
 import { sessionKey } from "./unseen.ts";
 
-/** Fields the Agent page shows; `updatedAt` is left out because it only feeds the age label. */
-const SHOWN_FIELDS = ["provider", "sessionId", "cwd", "title", "model", "effort", "phase", "lastMessage", "turnStartedAt", "lastPrompt", "permissionMode", "subagents", "replyMarker", "replyAsks", "backgroundTasks", "compacting", "closed", "contextTokens"] as const;
+/** Fields the Agent page shows or its alerts read; `updatedAt` is left out because it only feeds the age label. */
+const SHOWN_FIELDS = ["provider", "sessionId", "cwd", "title", "model", "effort", "phase", "lastMessage", "turnStartedAt", "lastCompletedAt", "ownerPromptAt", "lastPrompt", "permissionMode", "subagents", "replyMarker", "replyAsks", "backgroundTasks", "compacting", "closed", "contextTokens"] as const;
 
 export function sameAgentSessions(a: AgentSessionSummary[], b: AgentSessionSummary[]) {
   return (
@@ -40,16 +40,36 @@ export function uniqueSessions(sessions: AgentSessionSummary[]) {
   return newest.size === sessions.length ? sessions : sessions.filter((session) => newest.get(sessionKey(session)) === session);
 }
 
-/** Sessions still working: running, waiting for the user, or silent mid-turn for a while (stale). */
-export function countActiveSessions(sessions: AgentSessionSummary[]) {
-  return sessions.filter((session) => isActivePhase(session.phase)).length;
+export function isSessionRunning(session: Pick<AgentSessionSummary, "phase" | "closed">) {
+  return session.phase === "running" && session.closed !== true;
 }
 
-export type SessionFilter = { claudeCode: boolean; codex: boolean };
+export function isSessionWaiting(session: Pick<AgentSessionSummary, "phase" | "closed">) {
+  return session.phase === "waiting" && session.closed !== true;
+}
+
+export function countActiveSessions(sessions: AgentSessionSummary[]) {
+  return sessions.filter(isSessionRunning).length;
+}
+
+/**
+ * A turn that ended while background tasks it started (a background command or subagent) still
+ * run: the expanded Agent list still shows its background work.
+ */
+export function hasBackgroundWork(session: { phase: string; backgroundTasks?: number }) {
+  return session.phase === "completed" && (session.backgroundTasks ?? 0) > 0;
+}
+
+/** Which sessions stay in the expanded list when finished sessions are hidden. */
+export function isSessionActive(session: Pick<AgentSessionSummary, "phase" | "backgroundTasks">) {
+  return isActivePhase(session.phase) || hasBackgroundWork(session);
+}
+
+export type SessionFilter = { claudeCode: boolean; codex: boolean; dsh?: boolean; workbuddy?: boolean; plugin?: boolean } & Partial<Record<NativeAgentProvider, boolean>>;
 
 /** Sessions of the agents the user wants to see. */
 export function filterSessions(sessions: AgentSessionSummary[], filter: SessionFilter) {
-  const shown = sessions.filter((session) => (session.provider === "codex" ? filter.codex : filter.claudeCode));
+  const shown = sessions.filter((session) => filter[session.provider] !== false);
   return shown.length === sessions.length ? sessions : shown;
 }
 

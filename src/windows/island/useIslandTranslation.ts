@@ -10,7 +10,7 @@ function reportOpenFailure(error: unknown) {
 
 /**
  * Where translation opens from the island: its own window, or the island's translation
- * page when `inIsland` is on. Covers the header button and the global shortcut.
+ * page when `inIsland` is on. Covers the header's translation capsule and the global shortcut.
  */
 export function useIslandTranslation(
   enabled: boolean,
@@ -20,7 +20,7 @@ export function useIslandTranslation(
   openIslandPage: (page: IslandPage) => void,
   collapseIsland: () => void,
 ) {
-  useTranslationEnabled(enabled, inIsland);
+  const shortcutAvailable = useTranslationEnabled(enabled, inIsland);
 
   const openTranslator = useCallback(() => {
     if (inIsland) openIslandPage("translation");
@@ -33,5 +33,5 @@ export function useIslandTranslation(
     else openIslandPage("translation");
   });
 
-  return { openTranslator };
+  return { openTranslator, shortcutAvailable };
 }

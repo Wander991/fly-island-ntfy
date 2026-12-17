@@ -1,0 +1,207 @@
+/* 提取文字结果窗口：对标微信图片查看器文字面板，固定浅色。 */
+.shot-ocr {
+  --shot-ocr-accent: #07c160;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  color: #191919;
+  font: 14px/1.6 var(--font-system, "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif);
+  color-scheme: light;
+}
+
+.shot-ocr * { box-sizing: border-box; }
+
+.shot-ocr :focus-visible {
+  outline: 2px solid var(--shot-ocr-accent);
+  outline-offset: -2px;
+}
+
+.shot-ocr-title {
+  flex: none;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px 0 14px;
+  background: #fff;
+  border-bottom: 1px solid #e5e5e5;
+  user-select: none;
+}
+
+.shot-ocr-title-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+  color: #333;
+}
+
+.shot-ocr-window-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.shot-ocr-win-btn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #555;
+  cursor: pointer;
+}
+
+.shot-ocr-win-btn:hover { background: #f0f0f0; color: #191919; }
+.shot-ocr-win-btn[aria-pressed="true"] { color: var(--shot-ocr-accent); background: rgb(7 193 96 / 10%); }
+.shot-ocr-win-close:hover { background: #fa5151; color: #fff; }
+
+.shot-ocr-error {
+  flex: none;
+  margin: 0;
+  padding: 6px 14px;
+  background: #fff1f0;
+  border-bottom: 1px solid #ffd6d6;
+  color: #d93025;
+  font-size: 12px;
+}
+
+.shot-ocr-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+}
+
+.shot-ocr-image-pane {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.shot-ocr-image-frame {
+  position: relative;
+  flex: none;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
+}
+
+.shot-ocr-image-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+}
+
+.shot-ocr-source-line {
+  position: absolute;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.shot-ocr-source-line.active {
+  background: rgb(7 193 96 / 16%);
+  border-color: rgb(7 193 96 / 48%);
+}
+
+.shot-ocr-text-pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #f7f7f7;
+  border-left: 1px solid #e5e5e5;
+}
+
+.shot-ocr-text-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 16px;
+  overscroll-behavior: contain;
+}
+
+.shot-ocr-editor {
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #191919;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+}
+
+.shot-ocr-editor:focus-visible { outline: none; }
+.shot-ocr-editor > div { margin: 0; padding: 0; }
+
+.shot-ocr-status {
+  margin: 0;
+  color: #777;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.shot-ocr-footer {
+  flex: none;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 14px;
+  background: #f7f7f7;
+  border-top: 1px solid #e5e5e5;
+}
+
+.shot-ocr-copy-btn {
+  height: 28px;
+  min-width: 68px;
+  padding: 0 14px;
+  border: 1px solid #d9d9d9;
+  border-radius: 4px;
+  background: #fff;
+  color: #191919;
+  font: 13px/1 var(--font-system, "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif);
+  cursor: pointer;
+}
+
+.shot-ocr-copy-btn:enabled:hover { background: #f0f0f0; border-color: #c8c8c8; }
+.shot-ocr-copy-btn.copied { border-color: var(--shot-ocr-accent); color: var(--shot-ocr-accent); }
+.shot-ocr-copy-btn:disabled { opacity: 0.45; cursor: default; }
+
+@media (max-width: 560px) {
+  .shot-ocr-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .shot-ocr-text-pane {
+    border-left: 0;
+    border-top: 1px solid #e5e5e5;
+  }
+}
+
+@media (max-height: 360px) {
+  .shot-ocr-title { height: 30px; }
+  .shot-ocr-image-pane { padding: 6px; }
+  .shot-ocr-text-scroll { padding: 8px 12px; }
+  .shot-ocr-footer { height: 36px; padding: 0 10px; }
+}

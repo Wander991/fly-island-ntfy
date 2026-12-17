@@ -20,7 +20,7 @@
 
 .shelf-item--selected,
 .shelf-item--selected:hover {
-  background: rgba(110, 231, 200, 0.12);
+  background: var(--color-white-a10);
 }
 
 .shelf-item__main {
@@ -116,7 +116,7 @@
   max-width: 100%;
   display: flex;
   color: var(--text-1);
-  font-size: 12px;
+  font-size: calc(12px * var(--island-font-scale, 1));
   font-weight: 600;
   line-height: 16px;
   white-space: nowrap;
@@ -136,7 +136,7 @@
 .shelf-item__meta {
   overflow: hidden;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: calc(11px * var(--island-font-scale, 1));
   line-height: 14px;
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
@@ -144,7 +144,7 @@
 }
 
 .shelf-item--row .shelf-item__name {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--island-font-scale, 1));
 }
 
 /* The picture: a preview, Explorer's icon, or a type icon on a tinted square. */
@@ -209,7 +209,7 @@
   border-radius: 0;
 }
 
-/* Pinned: a small mint pin on the picture's corner. */
+/* Pinned: a small white pin on the picture's corner. */
 .shelf-item__pin-badge {
   position: absolute;
   right: -4px;
@@ -218,10 +218,10 @@
   height: 15px;
   display: grid;
   place-items: center;
-  color: #06261d;
-  background: #6ee7c8;
+  color: var(--color-inverse-ink);
+  background: var(--text-1);
   border-radius: var(--radius-circle);
-  box-shadow: 0 0 0 2px rgba(20, 20, 25, 0.95);
+  box-shadow: 0 0 0 2px var(--inner-panel-cutout, rgba(var(--panel-deep-rgb), 0.95));
 }
 
 .shelf-item--row .shelf-item__pin-badge {
@@ -284,7 +284,7 @@
   place-items: center;
   padding: 0;
   color: var(--text-2);
-  background: rgba(30, 30, 35, 0.86);
+  background: rgba(var(--float-rgb), 0.86);
   border: 0;
   border-radius: var(--radius-pill);
   outline: none;
@@ -323,12 +323,12 @@
 }
 
 .shelf-item__actions .shelf-pin-button--active {
-  color: #6ee7c8;
+  color: var(--text-1);
 }
 
 .shelf-item__actions .shelf-copy-button--copied {
-  color: #06261d;
-  background: #6ee7c8;
+  color: var(--color-inverse-ink);
+  background: var(--text-1);
 }
 
 /* Gone or out of reach: still listed, quieter. Missing is crossed out; unreachable may come back. */
@@ -344,7 +344,7 @@
 }
 
 .shelf-item--unreachable .shelf-item__meta {
-  color: #f2c27b;
+  color: color-mix(in srgb, #9a6700 calc(var(--is-light) * 100%), #f2c27b);
 }
 
 .shelf-item--missing .shelf-item__main,
@@ -352,7 +352,7 @@
   cursor: default;
 }
 
-/* Just dropped: it settles into place with a short mint glow. Removed: it fades and shrinks. */
+/* Just dropped: it settles into place with a short white glow. Removed: it fades and shrinks. */
 .shelf-item--recent {
   animation: shelf-item-arrive 520ms cubic-bezier(0.32, 0.72, 0, 1) both;
 }
@@ -366,15 +366,15 @@
   0% {
     opacity: 0;
     scale: 0.9;
-    box-shadow: 0 0 0 0 rgba(110, 231, 200, 0);
+    box-shadow: 0 0 0 0 rgba(var(--ink-rgb), 0);
   }
   45% {
     opacity: 1;
     scale: 1;
-    box-shadow: 0 0 0 3px rgba(110, 231, 200, 0.4);
+    box-shadow: 0 0 0 3px rgba(var(--ink-rgb), 0.3);
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(110, 231, 200, 0);
+    box-shadow: 0 0 0 0 rgba(var(--ink-rgb), 0);
   }
 }
 

@@ -1,8 +1,15 @@
 import { useState } from "react";
+import { OfficeImSettingsGroup } from "./OfficeImSettingsGroup";
+import { NotificationCaptureSettings } from "../../features/notification-capture/NotificationCaptureSettings";
+import { TelegramSettingsGroup } from "./TelegramSettingsGroup";
+import { PluginPageGroups } from "./PluginSettingsGroup";
+import { MAIL_OTP_ENABLED } from "../../features/releaseFlags.ts";
 import { SettingsGroup } from "../../components/settings/SettingsGroup";
 import { SettingsLinkButton } from "../../components/settings/SettingsLinkButton";
 import { SettingsRow } from "../../components/settings/SettingsRow";
 import { SettingsToggleRow } from "../../components/settings/SettingsToggleRow";
+import { SettingsSliderRow } from "../../components/settings/SettingsSliderRow";
+import { MESSAGE_EXPAND_MAX_HEIGHT, MESSAGE_EXPAND_MAX_WIDTH, MESSAGE_EXPAND_SECONDS, MESSAGE_PREVIEW_SECONDS, UNSEEN_BREATHE_SECONDS } from "../../features/appearance/settingsLimits";
 import type { IslandSettings } from "../../features/appearance/types";
 import { MailAccountList } from "../../features/messages/mail/MailAccountList";
 import { MailConnectForm } from "../../features/messages/mail/MailConnectForm";
@@ -31,18 +38,85 @@ export function MessagesSettingsPage({
 }) {
   const t = useTranslation();
   const labels = t.settings.messageSources;
+  const { snapshot: wechat, actionError, setEnabled, setPreviewEnabled, setHideMinimizedTaskbar } = wechatReminders;
+  const wechatHint = wechat.previewEnabled && wechat.enabled
+    ? t.wechat.previewStatus[wechat.previewStatus] || labels.wechatHint
+    : labels.wechatHint;
 
   return (
     <>
+      <SettingsGroup title={labels.previewTitle}>
+        <SettingsSliderRow title={labels.previewSeconds} value={settings.messagePreviewSeconds}
+          min={MESSAGE_PREVIEW_SECONDS.min} max={MESSAGE_PREVIEW_SECONDS.max} step={MESSAGE_PREVIEW_SECONDS.step}
+          format={(value) => `${value} ${t.settings.expand.secondsUnit}`}
+          defaultValue={MESSAGE_PREVIEW_SECONDS.default} resetLabel={t.settings.layout.resetToDefault}
+          onChange={(messagePreviewSeconds) => onSettingsChange({ ...settings, messagePreviewSeconds })} />
+        <NoticeRows settings={settings} onSettingsChange={onSettingsChange} />
+      </SettingsGroup>
       <QQGroup controller={qqNotifications} title={labels.qqTitle} hint={labels.qqHint} />
-      <SettingsGroup title={labels.wechatTitle} footer={<Problem error={wechatReminders.actionError || wechatReminders.snapshot.error} hint={labels.wechatHint} />}>
+      <NotificationCaptureSettings />
+      <SettingsGroup title={labels.wechatTitle} footer={<Problem error={actionError || wechat.error} hint={wechatHint} />}>
         <SettingsToggleRow
           title={t.wechat.receive}
-          checked={wechatReminders.snapshot.enabled}
-          onChange={(enabled) => void wechatReminders.setEnabled(enabled)}
+          checked={wechat.enabled}
+          onChange={(enabled) => void setEnabled(enabled)}
         />
+        {wechat.enabled && (
+          <SettingsToggleRow
+            title={t.wechat.showPreview}
+            description={
+              <>{t.wechat.previewHint}<span className="messages-settings__wechat-risk settings-row__warning">{t.wechat.previewRisk}</span></>
+            }
+            checked={wechat.previewEnabled}
+            onChange={(enabled) => void setPreviewEnabled(enabled)}
+          />
+        )}
+        {wechat.enabled && wechat.previewEnabled && (
+          <SettingsToggleRow
+            title={t.wechat.hideMinimizedTaskbar}
+            description={t.wechat.hideMinimizedTaskbarHint}
+            checked={wechat.hideMinimizedTaskbar}
+            onChange={(hidden) => void setHideMinimizedTaskbar(hidden)}
+          />
+        )}
       </SettingsGroup>
       <MailGroups settings={settings} onSettingsChange={onSettingsChange} />
+      <PluginPageGroups page="messages"
+        renderNative={(id) => id === "telegram" ? <TelegramSettingsGroup /> : <OfficeImSettingsGroup id={id} />} />
+    </>
+  );
+}
+
+/** Adaptive previews (v3.2.6): their size limits and seconds. Game-mode previews sit beside game mode. */
+function NoticeRows({ settings, onSettingsChange }: { settings: IslandSettings; onSettingsChange: (settings: IslandSettings) => void }) {
+  const t = useTranslation();
+  const labels = t.settings.messageSources;
+  const reset = t.settings.layout.resetToDefault;
+  const seconds = (value: number) => `${value} ${t.settings.expand.secondsUnit}`;
+  const pixels = (value: number) => `${value} px`;
+  return (
+    <>
+      <SettingsToggleRow title={labels.autoExpand} description={labels.autoExpandHint} checked={settings.messageAutoExpand}
+        onChange={(messageAutoExpand) => onSettingsChange({ ...settings, messageAutoExpand })} />
+      {settings.messageAutoExpand && <>
+        <SettingsSliderRow indent title={labels.expandMaxWidth} value={settings.messageExpandMaxWidth} min={MESSAGE_EXPAND_MAX_WIDTH.min}
+          max={MESSAGE_EXPAND_MAX_WIDTH.max} step={MESSAGE_EXPAND_MAX_WIDTH.step} format={pixels} defaultValue={MESSAGE_EXPAND_MAX_WIDTH.default}
+          resetLabel={reset} onChange={(messageExpandMaxWidth) => onSettingsChange({ ...settings, messageExpandMaxWidth })} />
+        <SettingsSliderRow indent title={labels.expandMaxHeight} value={settings.messageExpandMaxHeight} min={MESSAGE_EXPAND_MAX_HEIGHT.min}
+          max={MESSAGE_EXPAND_MAX_HEIGHT.max} step={MESSAGE_EXPAND_MAX_HEIGHT.step} format={pixels} defaultValue={MESSAGE_EXPAND_MAX_HEIGHT.default}
+          resetLabel={reset} onChange={(messageExpandMaxHeight) => onSettingsChange({ ...settings, messageExpandMaxHeight })} />
+        <SettingsSliderRow indent title={labels.expandSeconds} value={settings.messageExpandSeconds} min={MESSAGE_EXPAND_SECONDS.min}
+          max={MESSAGE_EXPAND_SECONDS.max} step={MESSAGE_EXPAND_SECONDS.step} format={seconds} defaultValue={MESSAGE_EXPAND_SECONDS.default}
+          resetLabel={reset} onChange={(messageExpandSeconds) => onSettingsChange({ ...settings, messageExpandSeconds })} />
+      </>}
+      <SettingsToggleRow title={t.settings.keepVisible.breatheTuckedLineForUnseen} checked={settings.breatheTuckedLineForUnseen}
+        onChange={(breatheTuckedLineForUnseen) => onSettingsChange({ ...settings, breatheTuckedLineForUnseen })} />
+      {settings.breatheTuckedLineForUnseen && (
+        <SettingsSliderRow indent title={t.settings.keepVisible.unseenBreatheSeconds} value={settings.unseenBreatheSeconds}
+          min={UNSEEN_BREATHE_SECONDS.min} max={UNSEEN_BREATHE_SECONDS.max} step={UNSEEN_BREATHE_SECONDS.step}
+          format={seconds} defaultValue={UNSEEN_BREATHE_SECONDS.default} resetLabel={reset}
+          onChange={(unseenBreatheSeconds) => onSettingsChange({ ...settings, unseenBreatheSeconds })} />
+      )}
     </>
   );
 }
@@ -61,6 +135,7 @@ function QQGroup({ controller, title, hint }: { controller: QQNotificationsContr
   return (
     <SettingsGroup title={title} footer={<Problem error={error} hint={hint} />}>
       <SettingsToggleRow title={t.qq.receive} checked={snapshot.enabled} onChange={(enabled) => void setEnabled(enabled)} />
+
       {needsAccess && (
         <SettingsRow
           title={t.qq.allowLabel}
@@ -96,6 +171,11 @@ function MailGroups({ settings, onSettingsChange }: { settings: IslandSettings; 
           checked={settings.mailEnabled}
           onChange={(mailEnabled) => onSettingsChange({ ...settings, mailEnabled })}
         />
+        {MAIL_OTP_ENABLED && settings.mailEnabled && <SettingsToggleRow
+          title={t.settings.messageSources.autoCopyOtp}
+          checked={settings.autoCopyOtp}
+          onChange={(autoCopyOtp) => onSettingsChange({ ...settings, autoCopyOtp })}
+        />}
         {settings.mailEnabled && mailboxes.length > 0 && (
           <div className="messages-settings__mailboxes">
             <MailAccountList

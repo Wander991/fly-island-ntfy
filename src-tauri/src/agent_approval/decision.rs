@@ -1,6 +1,6 @@
 //! What the hooks send, and what they get back for each choice on the island: `PermissionRequest`
 //! for approvals, and Claude Code's `PreToolUse` on `AskUserQuestion` for questions (phase 3).
-//! The answer format is Claude Code's (docs/architecture/agent-island-interaction-tasks.md,
+//! The answer format is Claude Code's (docs/archive/architecture/agent-island-interaction-tasks.md,
 //! 实测记录); Codex's command hook forwards the same input and passes the answer back.
 
 use serde::{Deserialize, Serialize};
@@ -157,7 +157,7 @@ impl Decision {
 /// A question's answers by question text: an option's label, several joined by ", ", or free text.
 pub type Answers = std::collections::BTreeMap<String, String>;
 
-const DEFAULT_DENY_MESSAGE: &str = "Denied in FocuSD Island";
+const DEFAULT_DENY_MESSAGE: &str = "Denied in Fly Island";
 
 /// The hook's answer. `{}` gives the decision back to the agent, which then asks in the terminal.
 pub(super) fn hook_response(decision: Option<Decision>, message: Option<&str>, suggestions: Option<&Value>) -> String {
